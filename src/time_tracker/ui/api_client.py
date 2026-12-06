@@ -301,6 +301,28 @@ class ApiClient:
         result = self.request("POST", "calendar/transfer", json_body=body)
         return result if isinstance(result, dict) else {}
 
+    # ------------------------------------------------------------- settings
+
+    def get_default_settings(self) -> dict[str, Any]:
+        """GET /settings/defaults: {version, updated_at, schedule{...}}."""
+        result = self.request("GET", "settings/defaults")
+        return result if isinstance(result, dict) else {}
+
+    def put_default_settings(
+        self,
+        schedule: dict[str, Any],
+        version: int,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """PUT /settings/defaults: {version, schedule}; конфликт версии — 409."""
+        body: dict[str, Any] = {"version": int(version), "schedule": schedule}
+        extra_headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        result = self.request(
+            "PUT", "settings/defaults", json_body=body, extra_headers=extra_headers
+        )
+        return result if isinstance(result, dict) else {}
+
     # --------------------------------------------------------------- report
 
     def monthly_report(

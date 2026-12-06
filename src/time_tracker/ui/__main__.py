@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Sequence
+from typing import Any
 
 from PySide6.QtWidgets import QApplication
 
@@ -16,6 +17,13 @@ from time_tracker.ui.main_window import MainWindow
 def minimized_start_requested(arguments: Sequence[str] | None = None) -> bool:
     args = sys.argv[1:] if arguments is None else list(arguments)
     return "--start-minimized" in args
+
+
+def start_minimized_from_settings(settings: Any) -> bool:
+    """Профиль определяет только будущий режим окна; default для старых данных — tray."""
+    if not isinstance(settings, dict) or not isinstance(settings.get("schedule"), dict):
+        return True
+    return bool(settings["schedule"].get("start_minimized", True))
 
 
 def main() -> int:
@@ -37,8 +45,15 @@ def main() -> int:
             "Не удалось запустить backend. Проверьте журналы в data/logs.",
         )
         return 1
-    window = MainWindow(ApiClient(DEFAULT_BASE_URL))
-    if minimized_start_requested():
+    client = ApiClient(DEFAULT_BASE_URL)
+    try:
+        minimized = start_minimized_from_settings(client.get_default_settings())
+    except Exception:
+        # Backend health достаточна для работы: при сбое чтения профиля — старое окно в tray.
+        minimized = True
+    minimized = minimized_start_requested() or minimized
+    window = MainWindow(client, start_minimized=minimized)
+    if minimized:
         window.minimize_to_tray()
     else:
         window.show()

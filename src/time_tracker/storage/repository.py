@@ -14,11 +14,13 @@ from zoneinfo import ZoneInfo
 
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
 from ..domain.models import CalendarOverride, WorkInterval
+from ..domain.settings import DefaultSchedule, DefaultSettingsEnvelope
 from ..domain.time import format_moscow, moscow_now, parse_moscow_datetime, require_moscow_datetime
+from . import settings as settings_storage
 
 _MOSCOW = ZoneInfo("Europe/Moscow")
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     1: (
@@ -66,6 +68,9 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         )
         """,
     ),
+    # v2: операторы резолвятся через settings_storage.migration_2_statements()
+    # в момент применения (см. _migrate).
+    2: (),
 }
 
 
@@ -144,7 +149,12 @@ class SQLiteRepository:
             BackupManager(self._db_path, self._backup_dir, now=self._now).create_backup()
         with self.write_transaction():
             for version in pending:
-                for statement in _MIGRATIONS[version]:
+                statements = _MIGRATIONS[version]
+                if version == 2:
+                    # Резолв в момент применения: позволяет откатить частично
+                    # начавшуюся миграцию v2 (undo для failed apply).
+                    statements = settings_storage.migration_2_statements()
+                for statement in statements:
                     self._connection.execute(statement)
                 self._connection.execute(
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
@@ -545,6 +555,95 @@ class SQLiteRepository:
                 "DELETE FROM calendar_overrides WHERE date = ?", (day.isoformat(),)
             )
             return cursor.rowcount > 0
+
+    # ------------------------------------------------------ default settings
+
+    def get_default_settings(self) -> DefaultSettingsEnvelope:
+        """Профиль настроек по умолчанию; при отсутствии — default + version 1."""
+        row = self._connection.execute(
+            "SELECT * FROM app_defaults WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            return DefaultSettingsEnvelope(
+                schedule=DefaultSchedule.default(),
+                version=1,
+                updated_at=self._now(),
+            )
+        return settings_storage.envelope_from_row(row)
+
+    def get_default_schedule(self) -> DefaultSchedule:
+        """Профиль без envelope; может служить provider для WorkSchedule."""
+        return self.get_default_settings().schedule
+
+    def update_default_settings(
+        self,
+        schedule: DefaultSchedule,
+        expected_version: int,
+        updated_at: datetime | None = None,
+    ) -> DefaultSettingsEnvelope:
+        """Атомарная запись профиля с optimistic-lock по версии.
+
+        Одна ``write_transaction`` (BEGIN IMMEDIATE); несовпадение
+        ``expected_version`` даёт ``ConflictError`` с кодом
+        ``SETTINGS_VERSION_CONFLICT``; версия возрастает ровно на 1.
+        """
+        if isinstance(expected_version, bool) or not isinstance(expected_version, int):
+            raise ValidationError(
+                "Версия настроек должна быть целым числом >= 1",
+                code="INVALID_SETTINGS_VERSION",
+                details={"expected_version": expected_version},
+            )
+        if expected_version < 1:
+            raise ValidationError(
+                "Версия настроек должна быть целым числом >= 1",
+                code="INVALID_SETTINGS_VERSION",
+                details={"expected_version": expected_version},
+            )
+        if not isinstance(schedule, DefaultSchedule):
+            raise ValidationError(
+                "schedule должен быть DefaultSchedule", code="INVALID_PROFILE"
+            )
+        if updated_at is None:
+            stamp = self._now()
+        else:
+            stamp = require_moscow_datetime(updated_at)
+            self._check_not_future(stamp, field_name="updated_at")
+        payload = json.dumps(schedule.to_dict(), ensure_ascii=False)
+        with self.write_transaction():
+            row = self._connection.execute(
+                "SELECT version FROM app_defaults WHERE id = 1"
+            ).fetchone()
+            if row is None:
+                if expected_version != 1:
+                    raise ConflictError(
+                        "Конфликт версии настроек: профиль уже создан другим клиентом",
+                        code="SETTINGS_VERSION_CONFLICT",
+                        details={"expected_version": expected_version, "actual_version": None},
+                    )
+                self._connection.execute(
+                    "INSERT INTO app_defaults (id, schedule_json, version, updated_at) "
+                    "VALUES (1, ?, ?, ?)",
+                    (payload, expected_version + 1, format_moscow(stamp)),
+                )
+            else:
+                actual = int(row["version"])
+                if actual != expected_version:
+                    raise ConflictError(
+                        "Конфликт версии настроек: профиль изменён другим клиентом",
+                        code="SETTINGS_VERSION_CONFLICT",
+                        details={
+                            "expected_version": expected_version,
+                            "actual_version": actual,
+                        },
+                    )
+                self._connection.execute(
+                    "UPDATE app_defaults SET schedule_json = ?, version = version + 1, "
+                    "updated_at = ? WHERE id = 1",
+                    (payload, format_moscow(stamp)),
+                )
+            return self.get_default_settings()
+
+    # ------------------------------------------------------------------ end
 
     # ----------------------------------------------------------- idempotency
 

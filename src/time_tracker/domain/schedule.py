@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import calendar
 from datetime import date
-from typing import Iterable
+from typing import Callable, Iterable
 
 from .errors import ValidationError
 from .models import CalendarOverride, DayRule
+from .settings import DefaultSchedule
 
 # Нормы недельного шаблона в минутах: пн–чт 480, пт 405, сб–вс 0.
 WEEKLY_NORM_MINUTES: tuple[int, int, int, int, int, int, int] = (
@@ -25,7 +26,41 @@ WORKDAY_MAX_NORM = 1440
 
 
 class WorkSchedule:
-    """Норма рабочего дня по недельному шаблону с заменой исключениями."""
+    """Норма рабочего дня по недельному шаблону с заменой исключениями.
+
+    ``profile_provider`` — необязательный callable, возвращающий актуальный
+    ``DefaultSchedule`` (или None). Он опрашивается при каждом запросе правила,
+    поэтому изменение профиля подхватывается без пересоздания объекта;
+    ``rules_for_month`` фиксирует один снимок профиля на весь месяц.
+    """
+
+    def __init__(
+        self,
+        profile_provider: Callable[[], DefaultSchedule | None] | None = None,
+    ) -> None:
+        self._profile_provider = profile_provider
+
+    def _profile_snapshot(self) -> DefaultSchedule | None:
+        if self._profile_provider is None:
+            return None
+        return self._profile_provider()
+
+    def _template_rule(self, day: date, profile: DefaultSchedule | None) -> DayRule:
+        if profile is not None:
+            entry = profile.days[day.weekday()]
+            norm_minutes = entry.norm_minutes
+            kind = entry.kind
+        else:
+            norm_minutes = WEEKLY_NORM_MINUTES[day.weekday()]
+            kind = "WORKDAY" if norm_minutes > 0 else "DAY_OFF"
+        return DayRule(
+            date=day,
+            weekday=day.weekday(),
+            kind=kind,
+            norm_minutes=norm_minutes,
+            comment=None,
+            source="TEMPLATE",
+        )
 
     def rule_for(self, day: date, override: CalendarOverride | None = None) -> DayRule:
         if override is not None:
@@ -43,15 +78,7 @@ class WorkSchedule:
                 comment=override.comment,
                 source="OVERRIDE",
             )
-        norm_minutes = WEEKLY_NORM_MINUTES[day.weekday()]
-        return DayRule(
-            date=day,
-            weekday=day.weekday(),
-            kind="WORKDAY" if norm_minutes > 0 else "DAY_OFF",
-            norm_minutes=norm_minutes,
-            comment=None,
-            source="TEMPLATE",
-        )
+        return self._template_rule(day, self._profile_snapshot())
 
     def rules_for_month(
         self,
@@ -59,6 +86,7 @@ class WorkSchedule:
         overrides: Iterable[CalendarOverride] = (),
     ) -> list[DayRule]:
         year, month_number = _parse_month(month)
+        profile = self._profile_snapshot()
         by_date = {}
         for override in overrides:
             if override.date in by_date:
@@ -70,9 +98,21 @@ class WorkSchedule:
             by_date[override.date] = override
         days_in_month = calendar.monthrange(year, month_number)[1]
         return [
-            self.rule_for(date(year, month_number, day), by_date.get(date(year, month_number, day)))
+            self._template_rule(date(year, month_number, day), profile)
+            if date(year, month_number, day) not in by_date
+            else self._override_rule(date(year, month_number, day), by_date[date(year, month_number, day)])
             for day in range(1, days_in_month + 1)
         ]
+
+    def _override_rule(self, day: date, override: CalendarOverride) -> DayRule:
+        return DayRule(
+            date=day,
+            weekday=day.weekday(),
+            kind=override.kind,
+            norm_minutes=override.norm_minutes,
+            comment=override.comment,
+            source="OVERRIDE",
+        )
 
     @staticmethod
     def _validate_override(override: CalendarOverride) -> None:

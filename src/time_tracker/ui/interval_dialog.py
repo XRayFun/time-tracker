@@ -36,6 +36,19 @@ def parse_moscow_iso(value: str) -> datetime:
     return parsed.replace(tzinfo=None)
 
 
+def parse_hms(value: str | None) -> tuple[int, int, int] | None:
+    """'HH:MM:SS' (допустимо HH:MM) -> (h, m, s); иначе None."""
+    if not value:
+        return None
+    try:
+        parts = [int(part) for part in str(value).split(":")]
+        while len(parts) < 3:
+            parts.append(0)
+        return parts[0], parts[1], parts[2]
+    except ValueError:
+        return None
+
+
 class IntervalDialog(QDialog):
     """Ввод начала и окончания интервала в московском времени.
 
@@ -52,6 +65,8 @@ class IntervalDialog(QDialog):
         end_at: datetime | None = None,
         version: int | None = None,
         interval_id: int | None = None,
+        default_work_start: str | None = None,
+        default_work_end: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.interval_id = interval_id
@@ -64,6 +79,17 @@ class IntervalDialog(QDialog):
 
         start = start_at or datetime.now().replace(microsecond=0)
         end = end_at or (start + timedelta(hours=1))
+        if start_at is None and not self.is_edit:
+            # Для НОВОЙ записи применяются дефолтные границы рабочего дня из
+            # настроек; при редактировании явные значения никогда не
+            # перетираются дефолтами.
+            ws = parse_hms(default_work_start)
+            if ws is not None:
+                start = start.replace(hour=ws[0], minute=ws[1], second=ws[2])
+                we = parse_hms(default_work_end)
+                if we is not None:
+                    end_dt = start.replace(hour=we[0], minute=we[1], second=we[2])
+                    end = end_dt if end_dt > start else start + timedelta(hours=1)
 
         layout = QVBoxLayout(self)
         note = QLabel(

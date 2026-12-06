@@ -2,8 +2,9 @@
 
 Запуск без --apply только читает Sheets и backend и показывает план. Запись
 выполняется через единый REST API с детерминированным Idempotency-Key; повтор
-пропускает точно совпадающие интервалы. Обед 13:00–14:00 исключается явным
-разбиением смены на два сегмента; непрерывные legacy-записи исправляются через
+пропускает точно совпадающие интервалы. Обед исключается явным разбиением смены
+на сегменты по фактическому пересечению с диапазоном обеда из профиля настроек
+(по умолчанию 13:00–14:00); непрерывные legacy-записи исправляются через
 --repair-continuous с версионными PATCH и возобновляемым последующим импортом.
 """
 
@@ -23,13 +24,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
+from time_tracker.domain.settings import parse_wall_time
 from time_tracker.domain.time import MOSCOW_TZ, format_moscow
 from time_tracker.ui.api_client import DEFAULT_BASE_URL, ApiClient
 
 SPREADSHEET_ID = "1005ugcWwfK1ymN9ylyKiFR1SR4T2hnjidNogA0gMhqo"
 GOOGLE_KEY = ROOT.parents[1] / "_secrets" / "google" / "gcp-sa-key.json"
-LUNCH_SECONDS = 3600
-LUNCH_INTERVAL = timedelta(seconds=LUNCH_SECONDS)
+LEGACY_LUNCH_START = time(13)
+LEGACY_LUNCH_END = time(14)
 DAY_START_COLUMNS = (2, 5, 8, 11, 14, 17, 20)
 FALSE = "FALSE"
 
@@ -134,18 +136,45 @@ def _duration_seconds(value: Any, *, cell: str) -> int:
     raise ImportDataError(f"{cell}: некорректная длительность {text!r}")
 
 
-def _lunch_overlap_windows(start_at: datetime, end_at: datetime) -> list[tuple[datetime, datetime]]:
-    """Реальные пересечения смены с обедом, без выдумывания полного часа."""
-    lunch_start = datetime.combine(start_at.date(), time(13), tzinfo=MOSCOW_TZ)
-    while lunch_start + LUNCH_INTERVAL <= start_at:
-        lunch_start += timedelta(days=1)
+def _resolve_lunch(
+    lunch_start: time | None, lunch_end: time | None
+) -> tuple[time, time]:
+    start = lunch_start if lunch_start is not None else LEGACY_LUNCH_START
+    end = lunch_end if lunch_end is not None else LEGACY_LUNCH_END
+    if end <= start:
+        raise ImportDataError(
+            "Диапазон обеда пуст или некорректен: обед должен заканчиваться "
+            "позже начала в пределах одних суток; обед через полночь не поддерживается"
+        )
+    return start, end
+
+
+def _lunch_overlap_windows(
+    start_at: datetime,
+    end_at: datetime,
+    lunch_start: time | None = None,
+    lunch_end: time | None = None,
+) -> list[tuple[datetime, datetime]]:
+    """Реальные пересечения смены с диапазоном обеда, без выдумывания полного часа.
+
+    Обед задаётся в пределах одних суток (модель backend не допускает пустой
+    диапазон и переход через полночь); окно повторяется ежедневно в московском
+    времени, поэтому ночные смены получают обед следующего дня.
+    """
+    lunch_start, lunch_end = _resolve_lunch(lunch_start, lunch_end)
+    lunch_seconds = (
+        datetime.combine(date.min, lunch_end) - datetime.combine(date.min, lunch_start)
+    )
+    window_start = datetime.combine(start_at.date(), lunch_start, tzinfo=MOSCOW_TZ)
+    while window_start + lunch_seconds <= start_at:
+        window_start += timedelta(days=1)
     windows: list[tuple[datetime, datetime]] = []
-    while lunch_start < end_at:
-        overlap_start = max(start_at, lunch_start)
-        overlap_end = min(end_at, lunch_start + LUNCH_INTERVAL)
+    while window_start < end_at:
+        overlap_start = max(start_at, window_start)
+        overlap_end = min(end_at, window_start + lunch_seconds)
         if overlap_start < overlap_end:
             windows.append((overlap_start, overlap_end))
-        lunch_start += timedelta(days=1)
+        window_start += timedelta(days=1)
     return windows
 
 
@@ -155,11 +184,15 @@ def parse_month_sheet(
     *,
     no_lunch_dates: Iterable[int] | None = None,
     force_lunch_dates: Iterable[int] | None = None,
+    lunch_start: time | None = None,
+    lunch_end: time | None = None,
 ) -> list[SourcedInterval]:
-    """Разбирает семь дневных блоков и проверяет формулу «минус один час».
+    """Разбирает семь дневных блоков и проверяет формулу «минус обед».
 
     В шаблоне «Работа» между строкой дат и строкой start/end находится пустая
-    строка, поэтому времена читаются смещением +2 относительно даты.
+    строка, поэтому времена читаются смещением +2 относительно даты. Обед
+    вычитается по фактическому пересечению с диапазоном lunch_start–lunch_end
+    (по умолчанию 13:00–14:00); метки времени листа не переписываются.
     """
     try:
         month_number, year = (int(part) for part in month.split("."))
@@ -216,14 +249,16 @@ def parse_month_sheet(
             lunch_seconds = (
                 sum(
                     int((overlap_end - overlap_start).total_seconds())
-                    for overlap_start, overlap_end in _lunch_overlap_windows(start_at, end_at)
+                    for overlap_start, overlap_end in _lunch_overlap_windows(
+                        start_at, end_at, lunch_start, lunch_end
+                    )
                 )
                 if deduct_lunch
                 else 0
             )
             expected_work_seconds = int((end_at - start_at).total_seconds()) - lunch_seconds
             if expected_work_seconds <= 0:
-                raise ImportDataError(f"{day.isoformat()}: интервал не превышает одночасовой обед")
+                raise ImportDataError(f"{day.isoformat()}: интервал не превышает длительность обеда")
             source_duration = _duration_seconds(
                 _cell(rows, row_index + 2, column + 2),
                 cell=f"{day.isoformat()} duration",
@@ -275,16 +310,21 @@ def zero_duration_leave_days(rows: Sequence[Sequence[Any]], month: str) -> list[
     return sorted(answer)
 
 
-def expand_sourced(sourced: Iterable[SourcedInterval]) -> list[ImportSegment]:
-    """Исключает реальное пересечение смены с обедом 13:00–14:00."""
+def expand_sourced(
+    sourced: Iterable[SourcedInterval],
+    lunch_start: time | None = None,
+    lunch_end: time | None = None,
+) -> list[ImportSegment]:
+    """Исключает реальное пересечение смены с диапазоном обеда (по умолчанию 13:00–14:00)."""
     segments: list[ImportSegment] = []
     for source in sourced:
         if not source.deduct_lunch:
+            # Явный no_lunch: смена остаётся непрерывной, ничего не вычитаем.
             segments.append(
                 ImportSegment(day=source.day, start_at=source.start_at, end_at=source.end_at)
             )
             continue
-        windows = _lunch_overlap_windows(source.start_at, source.end_at)
+        windows = _lunch_overlap_windows(source.start_at, source.end_at, lunch_start, lunch_end)
         if len(windows) > 1:
             raise ImportDataError(
                 f"{source.day.isoformat()}: смена содержит больше одного обеда; "
@@ -295,8 +335,8 @@ def expand_sourced(sourced: Iterable[SourcedInterval]) -> list[ImportSegment]:
                 ImportSegment(day=source.day, start_at=source.start_at, end_at=source.end_at)
             )
             continue
-        lunch_start, lunch_end = windows[0]
-        parts = ((source.start_at, lunch_start), (lunch_end, source.end_at))
+        window_start, window_end = windows[0]
+        parts = ((source.start_at, window_start), (window_end, source.end_at))
         segments.extend(
             ImportSegment(day=source.day, start_at=start, end_at=end)
             for start, end in parts
@@ -396,11 +436,13 @@ def split_existing_continuous(
     sourced: Sequence[SourcedInterval],
     *,
     apply: bool,
+    lunch_start: time | None = None,
+    lunch_end: time | None = None,
 ) -> int:
     """Сокращает legacy start→end до первого обеденного сегмента.
 
     Только записи, точно совпадающие с исходным интервалом листа. Новые части
-    после 14:00 создаёт обычный apply_import, поэтому операция возобновляема.
+    после обеда создаёт обычный apply_import, поэтому операция возобновляема.
     """
     from time_tracker.domain.time import parse_moscow_datetime
 
@@ -413,7 +455,7 @@ def split_existing_continuous(
         legacy = by_key.get(source.key)
         if legacy is None:
             continue  # Уже разбито, либо запись создастся обычным импортом.
-        first = expand_sourced([source])[0]
+        first = expand_sourced([source], lunch_start, lunch_end)[0]
         if first.key in by_key and int(by_key[first.key]["id"]) != int(legacy["id"]):
             raise ImportDataError(
                 f"{source.day.isoformat()}: уже есть другой первый сегмент id="
@@ -450,8 +492,13 @@ def split_existing_continuous(
     return len(operations)
 
 
-def verify_import(client: ApiClient, sourced: Sequence[SourcedInterval]) -> tuple[int, int]:
-    """Проверяет все сегменты и сопоставляет лист с backend без часа обеда."""
+def verify_import(
+    client: ApiClient,
+    sourced: Sequence[SourcedInterval],
+    lunch_start: time | None = None,
+    lunch_end: time | None = None,
+) -> tuple[int, int]:
+    """Проверяет все сегменты и сопоставляет лист с backend без времени обеда."""
     from time_tracker.domain.time import parse_moscow_datetime
 
     first_day = min(item.day for item in sourced)
@@ -460,7 +507,7 @@ def verify_import(client: ApiClient, sourced: Sequence[SourcedInterval]) -> tupl
     by_key = {_existing_key(item): item for item in result.get("items") or []}
     expected_total = sum(interval.expected_work_seconds for interval in sourced)
     tracked_total = 0
-    for segment in expand_sourced(sourced):
+    for segment in expand_sourced(sourced, lunch_start, lunch_end):
         actual = by_key.get(segment.key)
         if actual is None:
             raise ImportDataError(
@@ -514,6 +561,34 @@ def runtime_home(argument: str | None) -> Path:
     return home
 
 
+def _default_lunch_window(client: Any) -> tuple[time, time]:
+    """Читает диапазон обеда из профиля настроек backend.
+
+    Недоступность профиля — не ошибка импорта: используется legacy 13:00–14:00.
+    Пустой диапазон (start=end) backend считает ошибкой модели, поэтому импорт
+    отклоняется явно, без молчаливого назначения нулевого обеда.
+    """
+    try:
+        settings = client.get_default_settings()
+    except Exception as exc:
+        print(
+            f"Профиль настроек недоступен ({exc}); используется обед по умолчанию 13:00–14:00",
+            file=sys.stderr,
+        )
+        return LEGACY_LUNCH_START, LEGACY_LUNCH_END
+    schedule = settings.get("schedule") if isinstance(settings, dict) else None
+    if not isinstance(schedule, dict):
+        return LEGACY_LUNCH_START, LEGACY_LUNCH_END
+    lunch_start = parse_wall_time(schedule.get("lunch_start", ""), field="lunch_start")
+    lunch_end = parse_wall_time(schedule.get("lunch_end", ""), field="lunch_end")
+    if lunch_start == lunch_end:
+        raise ImportDataError(
+            "Профиль настроек задаёт пустой обед (start=end): backend не принимает "
+            "пустой диапазон; укажите ненулевой обед в настройках или дату --no-lunch-date"
+        )
+    return lunch_start, lunch_end
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--month", default="04.2026", help="Лист MM.YYYY, например 04.2026")
@@ -556,13 +631,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         rows = read_sheet(args.month)
+        home = runtime_home(args.runtime_home)
+        client = ApiClient(args.base_url)
+        lunch_start, lunch_end = _default_lunch_window(client)
+        if (lunch_start, lunch_end) != (LEGACY_LUNCH_START, LEGACY_LUNCH_END):
+            print(f"Обед из профиля настроек: {lunch_start:%H:%M}–{lunch_end:%H:%M}")
         sourced = parse_month_sheet(
             rows,
             args.month,
             no_lunch_dates=args.no_lunch_date,
             force_lunch_dates=args.force_lunch_date,
+            lunch_start=lunch_start,
+            lunch_end=lunch_end,
         )
-        segments = expand_sourced(sourced)
+        segments = expand_sourced(sourced, lunch_start, lunch_end)
         leave_days = zero_duration_leave_days(rows, args.month)
         year, month_number = int(args.month[3:]), int(args.month[:2])
         day_offs = [
@@ -573,8 +655,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ImportDataError(
                 "--day-off конфликтует с записью 0:00–0:00: отгул сохраняет норму рабочего дня"
             )
-        home = runtime_home(args.runtime_home)
-        client = ApiClient(args.base_url)
         print(f"Источник: Работа / {args.month}; дней: {len(sourced)}, интервалов: {len(segments)}")
         print(f"Рабочие часы после правил обеда: {format_duration(sum(i.expected_work_seconds for i in sourced))}")
         if args.no_lunch_date:
@@ -605,9 +685,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         if args.repair_continuous:
             repaired = split_existing_continuous(
-                client, args.month, sourced, apply=args.apply
+                client, args.month, sourced, apply=args.apply,
+                lunch_start=lunch_start, lunch_end=lunch_end,
             )
-            print(f"Непрерывных записей сократить до 13:00: {repaired}")
+            print(f"Непрерывных записей сократить до {lunch_start:%H:%M}: {repaired}")
             if not args.apply:
                 print("Режим предварительного просмотра: записи НЕ изменены.")
                 return 0
@@ -619,7 +700,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         changed_day_offs = apply_day_offs(client, args.month, day_offs)
         created = apply_import(client, plan, spreadsheet_id=SPREADSHEET_ID, month=args.month)
-        verified, tracked = verify_import(client, sourced)
+        verified, tracked = verify_import(client, sourced, lunch_start, lunch_end)
         print(f"Явных выходных изменено: {changed_day_offs}")
         print(f"Создано: {created}; пропущено существующих: {len(plan.already_present)}")
         print(f"Проверено backend: {len(segments)} интервалов в {len(sourced)} рабочих днях")

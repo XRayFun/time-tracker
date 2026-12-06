@@ -24,6 +24,16 @@ reports/
 .env*
 secrets.json
 SECRETS.md
+*.pem
+*.key
+*_ed25519
+*_ed25519.pub
+*_rsa
+*.kdbx
+*.token
+
+# Security scan output may contain sensitive target data
+strix_runs/
 
 # Editors and OS
 .vscode/

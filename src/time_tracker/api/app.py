@@ -30,6 +30,7 @@ from time_tracker.domain.errors import (
     ValidationError,
 )
 from time_tracker.domain.schedule import WorkSchedule
+from time_tracker.domain.settings import DefaultSchedule
 from time_tracker.domain.time import Clock, SystemClock, moscow_now
 from time_tracker.paths import project_root
 from time_tracker.storage.backups import BackupManager
@@ -37,6 +38,10 @@ from time_tracker.storage.repository import SQLiteRepository
 
 from . import errors as api_errors
 from .dependencies import compute_request_hash
+from .settings_schemas import (
+    DefaultSettingsEnvelopeOut,
+    SettingsPutBody,
+)
 from .schemas import (
     CalendarDayOut,
     CalendarMonthOut,
@@ -141,10 +146,23 @@ def create_app(
         repo = repository
     resolved_token = resolve_token(token, base_dir)
 
-    tracking = TrackingService(repo, clock_instance)
+    # Единый WorkSchedule с живым провайдером профиля: нормы во всех
+    # динамических расчётах (state/calendar/reports) берутся из текущей
+    # сохранённой версии настроек. Если репозиторий ещё не предоставляет
+    # get_default_schedule (хвост миграции storage), WorkSchedule работает
+    # без провайдера — на встроенном шаблоне домена.
+    schedule_provider = getattr(repo, "get_default_schedule", None)
+    work_schedule = WorkSchedule(profile_provider=schedule_provider)
+
+    tracking = TrackingService(repo, clock_instance, schedule=work_schedule)
     intervals_service = IntervalService(repo, clock_instance)
-    calendar_service = CalendarService(repo, WorkSchedule())
-    report_service = ReportService(repo, clock_instance, reports_path=base_dir / "reports")
+    calendar_service = CalendarService(repo, work_schedule)
+    report_service = ReportService(
+        repo,
+        clock_instance,
+        schedule=work_schedule,
+        reports_path=base_dir / "reports",
+    )
 
     app = FastAPI(
         title="Time Tracker API",
@@ -542,6 +560,36 @@ def create_app(
                 "file_path": str(result.file_path) if result.file_path else None,
                 "interim": result.interim,
             }
+
+        status, body = _run_idempotent(key, request_hash, operation)
+        return JSONResponse(status_code=status, content=body)
+
+    settings_tags = ["settings"]
+
+    @app.get(
+        f"{API_PREFIX}/settings/defaults",
+        response_model=DefaultSettingsEnvelopeOut,
+        tags=settings_tags,
+        summary="Текущий единый профиль норм и рабочего времени",
+    )
+    async def get_default_settings() -> dict[str, Any]:
+        return repo.get_default_settings().to_dict()
+
+    @app.put(
+        f"{API_PREFIX}/settings/defaults",
+        response_model=DefaultSettingsEnvelopeOut,
+        tags=settings_tags,
+        summary="Обновить единый профиль (оптимистичная блокировка по version)",
+    )
+    async def put_default_settings(request: Request, payload: SettingsPutBody) -> Any:
+        key, request_hash = await _idempotency_context(request)
+
+        def operation() -> tuple[int, dict[str, Any]]:
+            schedule = DefaultSchedule.from_dict(payload.schedule.model_dump())
+            envelope = repo.update_default_settings(
+                schedule, payload.version, updated_at=clock_instance.now()
+            )
+            return 200, envelope.to_dict()
 
         status, body = _run_idempotent(key, request_hash, operation)
         return JSONResponse(status_code=status, content=body)

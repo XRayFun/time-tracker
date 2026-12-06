@@ -494,7 +494,7 @@ def test_pragmas_and_schema(tmp_path) -> None:
         row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()
     }
     assert "uq_one_active_interval" in indexes
-    assert [row[0] for row in conn.execute("SELECT version FROM schema_migrations")] == [1]
+    assert [row[0] for row in conn.execute("SELECT version FROM schema_migrations")] == [1, 2]
     repo.close()
 
 
@@ -521,6 +521,15 @@ def test_migration_creates_pre_backup(tmp_path, monkeypatch) -> None:
     repo.initialize()
     interval = repo.create_interval(moscow(2026, 12, 3, 9, 0, 0), moscow(2026, 12, 3, 12, 0, 0), BASE)
     repo.close()
+
+    # Возвращаем базу к v1, чтобы миграция 2 снова стала незавершённой.
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute("DELETE FROM schema_migrations WHERE version = 2")
+        conn.execute("DROP TABLE app_defaults")
+        conn.commit()
+    finally:
+        conn.close()
 
     monkeypatch.setitem(
         repository_module._MIGRATIONS,

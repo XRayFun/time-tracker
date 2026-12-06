@@ -30,9 +30,11 @@ from PySide6.QtWidgets import (
 )
 
 from .api_client import ApiClient, ApiClientError
+from .autostart import AutostartController
 from .calendar_dialog import CalendarDialog, format_minutes, month_label
 from .interval_dialog import IntervalDialog
 from .icons import load_app_icon
+from .settings_dialog import SettingsDialog
 from .tray import TrayController
 from ..domain.time import MOSCOW_TZ
 
@@ -139,6 +141,7 @@ class MainWindow(QMainWindow):
         clock: Callable[[], datetime] | None = None,
         poll_interval_ms: int = POLL_INTERVAL_MS,
         parent: QWidget | None = None,
+        start_minimized: bool = True,
     ) -> None:
         super().__init__(parent)
         self.client = client or ApiClient()
@@ -153,6 +156,14 @@ class MainWindow(QMainWindow):
         self._toggle_in_flight = False
         self._selected_interval_id: int | None = None
         self._exiting = False
+        self._settings_in_flight = False
+        self._defaults_in_flight = False
+        try:
+            self._autostart: AutostartController | None = AutostartController(
+                start_minimized=start_minimized
+            )
+        except RuntimeError:
+            self._autostart = None
 
         self.setWindowTitle("Учёт рабочего времени")
         self.setWindowIcon(load_app_icon())
@@ -163,6 +174,7 @@ class MainWindow(QMainWindow):
             self,
             on_toggle=self._on_toggle,
             on_exit=self.request_exit,
+            on_settings=self._open_settings,
         )
         self._tray.show()
 
@@ -242,9 +254,11 @@ class MainWindow(QMainWindow):
         self.restore_button.clicked.connect(self._restore_interval)
         self.report_button = QPushButton("Сформировать отчёт")
         self.report_button.clicked.connect(self._make_report)
+        self.settings_button = QPushButton("Настройки…")
+        self.settings_button.clicked.connect(self._open_settings)
         for btn in (
             self.add_button, self.edit_button, self.delete_button,
-            self.restore_button, self.report_button,
+            self.restore_button, self.report_button, self.settings_button,
         ):
             buttons.addWidget(btn)
         layout.addLayout(buttons)
@@ -323,6 +337,7 @@ class MainWindow(QMainWindow):
         for btn in (
             self.add_button, self.edit_button, self.delete_button,
             self.restore_button, self.report_button, self.calendar_button,
+            self.settings_button,
         ):
             btn.setEnabled(enabled)
 
@@ -444,7 +459,34 @@ class MainWindow(QMainWindow):
         self._mutation_error("Переключение учёта")(exc)
 
     def _add_interval(self) -> None:
-        dialog = IntervalDialog(self, start_at=self.clock())
+        # Дефолтные границы рабочего дня берутся асинхронно из настроек;
+        # месяцы/выбранная дата окна не затрагиваются.
+        if self._defaults_in_flight:
+            return
+        self._defaults_in_flight = True
+        self.executor.submit(
+            self.client.get_default_settings,
+            self._open_add_dialog,
+            self._defaults_error("Добавление записи"),
+        )
+
+    def _defaults_error(self, action: str) -> Callable[[Exception], None]:
+        def handler(exc: Exception) -> None:
+            self._defaults_in_flight = False
+            self._mutation_error(action)(exc)
+
+        return handler
+
+    def _open_add_dialog(self, defaults: Any) -> None:
+        self._defaults_in_flight = False
+        schedule = defaults.get("schedule") if isinstance(defaults, dict) else None
+        schedule = schedule if isinstance(schedule, dict) else {}
+        dialog = IntervalDialog(
+            self,
+            start_at=self.clock(),
+            default_work_start=schedule.get("work_start"),
+            default_work_end=schedule.get("work_end"),
+        )
         if dialog.exec() != QDialog.Accepted:
             return
         start_iso, end_iso = dialog.start_iso(), dialog.end_iso()
@@ -520,6 +562,32 @@ class MainWindow(QMainWindow):
             )
 
         return handler
+
+    # ----------------------------------------------------------- settings
+
+    def _open_settings(self) -> None:
+        """Открыть настройки: сначала асинхронно получить defaults."""
+        if self._settings_in_flight:
+            return
+        self._settings_in_flight = True
+        self.executor.submit(
+            self.client.get_default_settings,
+            self._show_settings,
+            self._defaults_error("Настройки"),
+        )
+
+    def _show_settings(self, defaults: Any) -> None:
+        self._settings_in_flight = False
+        if not isinstance(defaults, dict):
+            defaults = {}
+        dialog = SettingsDialog(
+            self.client,
+            self.executor,
+            autostart=self._autostart,
+            parent=self,
+        )
+        dialog.settings_saved.connect(lambda _schedule: self.refresh())
+        dialog.exec()
 
     # ----------------------------------------------------------- calendar
 

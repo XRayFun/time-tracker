@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from logging.handlers import RotatingFileHandler
 
 from time_tracker.paths import ensure_runtime_dirs, data_dir
@@ -54,6 +55,25 @@ class RedactingFilter(logging.Filter):
         return True
 
 
+class ExpectedDisconnectFilter(logging.Filter):
+    """Подавляет только штатный WinError 10054 при закрытии TCP peer.
+
+    Proactor в Windows пишет это ожидаемое событие через root logger asyncio
+    и точный callback. Любые иные ошибки и callback проходят с traceback.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:  # noqa: A003
+        if sys.platform != "win32":
+            return True
+        if record.name != "asyncio" or record.funcName != "_call_connection_lost":
+            return True
+        error = record.exc_info[1] if record.exc_info else None
+        return not (
+            isinstance(error, ConnectionResetError)
+            and getattr(error, "winerror", None) == 10054
+        )
+
+
 def log_file_path() -> "object":
     from pathlib import Path
 
@@ -71,6 +91,7 @@ def setup_logging(level: int = logging.INFO) -> logging.Handler:
         logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
     )
     handler.addFilter(RedactingFilter())
+    handler.addFilter(ExpectedDisconnectFilter())
 
     root = logging.getLogger()
     root.setLevel(level)
@@ -88,4 +109,4 @@ def setup_logging(level: int = logging.INFO) -> logging.Handler:
     return handler
 
 
-__all__ = ["RedactingFilter", "redact", "setup_logging", "LOG_FILE_NAME"]
+__all__ = ["RedactingFilter", "ExpectedDisconnectFilter", "redact", "setup_logging", "LOG_FILE_NAME"]

@@ -10,10 +10,18 @@ from .icons import load_app_icon
 
 
 class TrayController:
-    def __init__(self, window, *, on_toggle: Callable[[], None], on_exit: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        window,
+        *,
+        on_toggle: Callable[[], None],
+        on_exit: Callable[[], None],
+        on_settings: Callable[[], None] | None = None,
+    ) -> None:
         self._window = window
         self._on_toggle = on_toggle
         self._on_exit = on_exit
+        self._on_settings = on_settings
         self._enabled = False
         self._active = False
         self.icon = QSystemTrayIcon(load_app_icon(), parent=window)
@@ -24,6 +32,10 @@ class TrayController:
         self.show_action.triggered.connect(self.show_window)
         self.toggle_action = self.menu.addAction("Переключить учёт")
         self.toggle_action.triggered.connect(self._on_toggle)
+        self.settings_action = None
+        if on_settings is not None:
+            self.settings_action = self.menu.addAction("Настройки…")
+            self.settings_action.triggered.connect(on_settings)
         self.menu.addSeparator()
         self.exit_action = self.menu.addAction("Выход")
         self.exit_action.triggered.connect(self._on_exit)

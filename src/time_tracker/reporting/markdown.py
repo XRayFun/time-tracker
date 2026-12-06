@@ -14,6 +14,8 @@ from ..domain.models import DayCalculation, MonthCalculation, WorkInterval
 from ..domain.schedule import WEEKLY_NORM_MINUTES
 from ..domain.time import MOSCOW_TZ
 
+WEEKDAY_COUNT = 7
+
 MONTH_NAMES = (
     "январь",
     "февраль",
@@ -75,6 +77,22 @@ def format_schedule_line(
     return ", ".join(parts)
 
 
+def weekly_norms_from_days(days: list[DayCalculation]) -> tuple[int, ...] | None:
+    """Недельный шаблон из фактических TEMPLATE-правил месяца (по weekday).
+
+    Возвращает None, если в месяце нет ни одного TEMPLATE-правила для какого-то
+    дня недели (тогда вызывающий код откатывается к константам).
+    """
+    norms: list[int | None] = [None] * WEEKDAY_COUNT
+    for day in days:
+        if day.rule.source != "TEMPLATE":
+            continue
+        norms[day.rule.weekday] = day.rule.norm_minutes
+    if any(norm is None for norm in norms):
+        return None
+    return tuple(int(norm) for norm in norms)  # type: ignore[arg-type]
+
+
 def render_month_report(calculation: MonthCalculation) -> str:
     """Полный Markdown-отчёт по расчётной модели месяца."""
     year, month_number = _parse_month(calculation.month)
@@ -90,7 +108,8 @@ def render_month_report(calculation: MonthCalculation) -> str:
         f"Сформирован: {generated.strftime('%d.%m.%Y %H:%M:%S')} "
         "(UTC+03:00, Europe/Moscow)"
     )
-    lines.append(f"График: {format_schedule_line()}")
+    weekly_norms = weekly_norms_from_days(calculation.days) or WEEKLY_NORM_MINUTES
+    lines.append(f"График: {format_schedule_line(weekly_norms)}")
     if calculation.interim:
         lines.append("Статус: промежуточный отчёт за текущий месяц")
     else:
