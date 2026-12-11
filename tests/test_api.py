@@ -198,6 +198,55 @@ class TestIntervals:
         assert body["duration_seconds"] == 10800
         assert body["version"] == 1
         assert body["deleted_at"] is None
+        assert body["comment"] is None
+
+    def test_optional_comment_create_patch_and_clear(self, client):
+        created = client.post(
+            "/api/v1/intervals",
+            json={
+                "start_at": "2026-12-03T09:00:00+03:00",
+                "end_at": "2026-12-03T12:00:00+03:00",
+                "comment": "  Подготовка отчёта  ",
+            },
+            headers=AUTH,
+        )
+        assert created.status_code == 201
+        body = created.json()
+        assert body["comment"] == "Подготовка отчёта"
+        fetched = client.get(f"/api/v1/intervals/{body['id']}", headers=AUTH)
+        assert fetched.json()["comment"] == "Подготовка отчёта"
+
+        preserved = client.patch(
+            f"/api/v1/intervals/{body['id']}",
+            json={"version": body["version"], "end_at": "2026-12-03T13:00:00+03:00"},
+            headers=AUTH,
+        )
+        assert preserved.status_code == 200
+        assert preserved.json()["comment"] == "Подготовка отчёта"
+        assert preserved.json()["version"] == 2
+
+        cleared = client.patch(
+            f"/api/v1/intervals/{body['id']}",
+            json={"version": 2, "comment": None},
+            headers=AUTH,
+        )
+        assert cleared.status_code == 200
+        assert cleared.json()["comment"] is None
+        listed = client.get("/api/v1/intervals", headers=AUTH).json()
+        assert listed["items"][0]["comment"] is None
+
+    def test_comment_length_limit(self, client):
+        response = client.post(
+            "/api/v1/intervals",
+            json={
+                "start_at": "2026-12-03T09:00:00+03:00",
+                "end_at": "2026-12-03T12:00:00+03:00",
+                "comment": "x" * 501,
+            },
+            headers=AUTH,
+        )
+        assert response.status_code == 422
+        assert envelope(response)["code"] == "VALIDATION_ERROR"
 
     def test_overlap_409(self, client):
         client.post(

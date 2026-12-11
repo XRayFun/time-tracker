@@ -237,3 +237,24 @@ def test_control_ranges_smoke(qapp) -> None:
     assert spin.minimum() == 0 and spin.maximum() == 1440
     assert dialog.work_start.displayFormat() == "HH:mm:ss"
     assert dialog.windowTitle() == "Настройки"
+
+
+def test_audit_button_is_bottom_left_and_opens_read_only_view(qapp, monkeypatch) -> None:
+    dialog = make_dialog()
+    opened: list[tuple] = []
+
+    class FakeAuditDialog:
+        def __init__(self, client, executor, *, parent=None):
+            opened.append((client, executor, parent))
+
+        def exec(self) -> int:
+            return 0
+
+    monkeypatch.setattr("time_tracker.ui.settings_dialog.AuditDialog", FakeAuditDialog)
+    bottom_row = dialog.layout().itemAt(dialog.layout().count() - 1)
+    assert bottom_row.itemAt(0).widget() is dialog.audit_button
+    assert bottom_row.itemAt(bottom_row.count() - 1).widget() is dialog._buttons
+    assert dialog.audit_button.text() == "Журнал изменений…"
+    dialog.audit_button.click()
+    assert opened == [(dialog.client, dialog.executor, dialog)]
+    dialog.close()

@@ -232,9 +232,9 @@ class MainWindow(QMainWindow):
         month_row.addWidget(self.calendar_button)
         layout.addLayout(month_row)
 
-        self.journal = QTableWidget(0, 4, self)
+        self.journal = QTableWidget(0, 5, self)
         self.journal.setHorizontalHeaderLabels(
-            ["Дата", "Начало", "Окончание", "Длительность"]
+            ["Дата", "Начало", "Окончание", "Длительность", "Комментарий"]
         )
         self.journal.horizontalHeader().setStretchLastSection(True)
         self.journal.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -420,7 +420,10 @@ class MainWindow(QMainWindow):
         else:
             duration_text = "—"
 
-        for column, text in enumerate((date_text, start_text, end_text, duration_text)):
+        comment_text = str(interval.get("comment") or "")
+        for column, text in enumerate(
+            (date_text, start_text, end_text, duration_text, comment_text)
+        ):
             self.journal.setItem(row, column, QTableWidgetItem(text))
 
     def _on_row_selected(self) -> None:
@@ -490,9 +493,10 @@ class MainWindow(QMainWindow):
         if dialog.exec() != QDialog.Accepted:
             return
         start_iso, end_iso = dialog.start_iso(), dialog.end_iso()
+        comment = dialog.comment_value()
 
         def mutate() -> Any:
-            return self.client.create_interval(start_iso, end_iso)
+            return self.client.create_interval(start_iso, end_iso, comment=comment)
 
         self.executor.submit(mutate, lambda _r: self.refresh(), self._mutation_error("Добавление записи"))
 
@@ -508,16 +512,22 @@ class MainWindow(QMainWindow):
             end_at=end,
             version=int(interval.get("version") or 1),
             interval_id=int(interval.get("id") or 0),
+            comment=interval.get("comment"),
         )
         if dialog.exec() != QDialog.Accepted:
             return
         interval_id = dialog.interval_id
         version = int(dialog.version or 0)
         start_iso, end_iso = dialog.start_iso(), dialog.end_iso()
+        comment = dialog.comment_value()
 
         def mutate() -> Any:
             return self.client.update_interval(
-                interval_id, version, start_at=start_iso, end_at=end_iso
+                interval_id,
+                version,
+                start_at=start_iso,
+                end_at=end_iso,
+                comment=comment,
             )
 
         self.executor.submit(mutate, lambda _r: self.refresh(), self._mutation_error("Изменение записи"))

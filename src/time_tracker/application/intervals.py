@@ -6,12 +6,27 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
-from ..domain.models import WorkInterval
+from ..domain.models import INTERVAL_COMMENT_MAX_LENGTH, WorkInterval
 from ..domain.time import require_moscow_datetime
 from .tracking import intervals_overlap, list_for_range, require_end_after_start, require_not_future
 
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 500
+_COMMENT_UNCHANGED = object()
+
+
+def normalize_interval_comment(comment: str | None) -> str | None:
+    """Убирает внешние пробелы; пустой комментарий хранится как NULL."""
+    if comment is None:
+        return None
+    normalized = comment.strip()
+    if len(normalized) > INTERVAL_COMMENT_MAX_LENGTH:
+        raise ValidationError(
+            f"Комментарий не должен превышать {INTERVAL_COMMENT_MAX_LENGTH} символов",
+            code="INVALID_INTERVAL_COMMENT",
+            details={"max_length": INTERVAL_COMMENT_MAX_LENGTH},
+        )
+    return normalized or None
 
 
 def parse_iso_date(value: date | str) -> date:
@@ -122,14 +137,17 @@ class IntervalService:
             raise NotFoundError(f"Интервал {interval_id} не найден", code="INTERVAL_NOT_FOUND")
         return interval    # --- мутации -----------------------------------------------------------
 
-    def create(self, start_at: datetime, end_at: datetime) -> WorkInterval:
+    def create(
+        self, start_at: datetime, end_at: datetime, *, comment: str | None = None
+    ) -> WorkInterval:
         now = require_moscow_datetime(self._clock.now())
         start = require_not_future(start_at, now, field_name="start_at")
         end = require_not_future(end_at, now, field_name="end_at")
         require_end_after_start(start, end)
+        normalized_comment = normalize_interval_comment(comment)
         with self._repo.write_transaction():
             self._check_overlap(start, end, exclude_id=None)
-            return self._repo.create_interval(start, end, now)
+            return self._repo.create_interval(start, end, now, comment=normalized_comment)
 
     def update(
         self,
@@ -138,11 +156,13 @@ class IntervalService:
         start_at: datetime | None = None,
         end_at: datetime | None = None,
         version: int,
+        comment: str | None | object = _COMMENT_UNCHANGED,
     ) -> WorkInterval:
         """None для start_at/end_at означает «поле не меняется».
 
         Так редактируется и активная запись: передача только start_at сохраняет
-        end_at=None и не закрывает интервал.
+        end_at=None и не закрывает интервал. Для comment используется sentinel:
+        не передано — сохранить, явный None/пустая строка — очистить.
         """
         now = require_moscow_datetime(self._clock.now())
         with self._repo.write_transaction():
@@ -155,6 +175,11 @@ class IntervalService:
                 )
             new_start = existing.start_at if start_at is None else require_moscow_datetime(start_at)
             new_end = existing.end_at if end_at is None else require_moscow_datetime(end_at)
+            new_comment = (
+                existing.comment
+                if comment is _COMMENT_UNCHANGED
+                else normalize_interval_comment(comment)  # type: ignore[arg-type]
+            )
             if start_at is not None:
                 new_start = require_not_future(new_start, now, field_name="start_at")
             if end_at is not None:
@@ -168,6 +193,7 @@ class IntervalService:
                 end_at=new_end,
                 expected_version=version,
                 updated_at=now,
+                comment=new_comment,
             )
 
     def delete(self, interval_id: int) -> WorkInterval:

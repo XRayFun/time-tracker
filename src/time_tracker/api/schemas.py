@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel
+from pydantic import AfterValidator, BaseModel, StringConstraints
+from time_tracker.domain.models import INTERVAL_COMMENT_MAX_LENGTH
 from time_tracker.domain.time import MOSCOW_OFFSET, MOSCOW_TZ
 
 
@@ -18,6 +19,10 @@ def _require_moscow(value: datetime) -> datetime:
 
 
 MoscowDateTime = Annotated[datetime, AfterValidator(_require_moscow)]
+IntervalComment = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, max_length=INTERVAL_COMMENT_MAX_LENGTH),
+]
 
 
 class HealthOut(BaseModel):
@@ -34,6 +39,7 @@ class IntervalOut(BaseModel):
     active: bool
     version: int
     deleted_at: datetime | None
+    comment: str | None
 
 
 class IntervalListOut(BaseModel):
@@ -78,12 +84,51 @@ class ToggleOut(BaseModel):
 class IntervalCreateBody(BaseModel):
     start_at: MoscowDateTime
     end_at: MoscowDateTime
+    comment: IntervalComment | None = None
 
 
 class IntervalPatchBody(BaseModel):
     version: int
     start_at: MoscowDateTime | None = None
     end_at: MoscowDateTime | None = None
+    comment: IntervalComment | None = None
+
+
+class AuditIntegrityOut(BaseModel):
+    valid: bool
+    checked_events: int
+    last_event_id: int | None
+    last_hash: str | None
+    broken_event_id: int | None
+    error: str | None
+
+
+class AuditEventOut(BaseModel):
+    event_id: int
+    occurred_at: datetime
+    actor: str
+    user_agent: str | None
+    method: str
+    action: str
+    path: str
+    entity_type: str
+    entity_id: str | None
+    request: Any | None
+    response_status: int
+    response: Any | None
+    outcome: Literal["SUCCESS", "REPLAYED", "ERROR"]
+    error_code: str | None
+    idempotency_key_hash: str | None
+    request_hash: str
+    previous_hash: str
+    entry_hash: str
+
+
+class AuditListOut(BaseModel):
+    items: list[AuditEventOut]
+    total: int
+    limit: int
+    offset: int
 
 
 class CalendarDayOut(BaseModel):

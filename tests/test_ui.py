@@ -88,7 +88,7 @@ class FakeClient:
         self.active_start = None
         return {}
 
-    def create_interval(self, start_at: str, end_at: str) -> dict:
+    def create_interval(self, start_at: str, end_at: str, *, comment: str | None = None) -> dict:
         self.calls.append("create")
         self._check()
         item = {
@@ -99,6 +99,7 @@ class FakeClient:
             "active": False,
             "version": 1,
             "deleted_at": None,
+            "comment": comment,
         }
         self.intervals.insert(0, item)
         return item
@@ -108,7 +109,7 @@ class FakeClient:
         self._check()
         for item in self.intervals:
             if item["id"] == interval_id:
-                item.update({k: v for k, v in fields.items() if v})
+                item.update(fields)
                 item["version"] = version + 1
                 return item
         raise ApiClientError("Запись не найдена", code="NOT_FOUND", status=404)
@@ -227,6 +228,7 @@ def test_journal_rows_newest_first_and_active(window):
             "active": True,
             "version": 1,
             "deleted_at": None,
+            "comment": "Текущая задача",
         },
         {
             "id": 1,
@@ -244,6 +246,8 @@ def test_journal_rows_newest_first_and_active(window):
     assert win.journal.item(1, 1).text() == "09:00"
     assert win.journal.item(1, 2).text() == "12:00"
     assert win.journal.item(1, 3).text() == "3 ч 00 мин"
+    assert win.journal.item(0, 4).text() == "Текущая задача"
+    assert win.journal.item(1, 4).text() == ""
 
 
 def test_journal_overnight_interval_full_dates(window):
@@ -336,6 +340,7 @@ def test_edit_passes_version_to_patch(window, monkeypatch):
             "active": False,
             "version": 4,
             "deleted_at": None,
+            "comment": "Прежний комментарий",
         }
     ]
     win.refresh()
@@ -347,6 +352,7 @@ def test_edit_passes_version_to_patch(window, monkeypatch):
         def __init__(self, parent, **kwargs) -> None:
             assert kwargs["version"] == 4
             assert kwargs["interval_id"] == 9
+            assert kwargs["comment"] == "Прежний комментарий"
             self.version = kwargs["version"]
             self.interval_id = kwargs["interval_id"]
 
@@ -359,12 +365,61 @@ def test_edit_passes_version_to_patch(window, monkeypatch):
         def end_iso(self) -> str:
             return "2026-12-03T12:30:00+03:00"
 
+        def comment_value(self) -> str:
+            return "Обновлённый комментарий"
+
     monkeypatch.setattr(mw, "IntervalDialog", FakeIntervalDialog)
     win._edit_interval()
     assert "update:9:4" in client.calls
     item = client.intervals[0]
     assert item["start_at"] == "2026-12-03T09:30:00+03:00"
     assert item["version"] == 5
+    assert item["comment"] == "Обновлённый комментарий"
+
+
+def test_add_passes_optional_comment(window, monkeypatch):
+    win, client = window
+
+    from time_tracker.ui import main_window as mw
+
+    class FakeIntervalDialog:
+        def exec(self) -> int:
+            return mw.QDialog.Accepted
+
+        def start_iso(self) -> str:
+            return "2026-12-03T09:00:00+03:00"
+
+        def end_iso(self) -> str:
+            return "2026-12-03T12:00:00+03:00"
+
+        def comment_value(self) -> str:
+            return "Новая задача"
+
+    monkeypatch.setattr(mw, "IntervalDialog", lambda *args, **kwargs: FakeIntervalDialog())
+    win._open_add_dialog({"schedule": {}})
+    assert client.intervals[0]["comment"] == "Новая задача"
+
+
+def test_interval_dialog_comment_optional_and_normalized(qapp):
+    from time_tracker.ui.interval_dialog import IntervalDialog
+
+    dialog = IntervalDialog(
+        start_at=datetime(2026, 12, 3, 9, 0, 0),
+        end_at=datetime(2026, 12, 3, 12, 0, 0),
+        comment="Исходный комментарий",
+    )
+    try:
+        assert dialog.comment.isVisibleTo(dialog)
+        assert dialog.comment.maxLength() == 500
+        assert dialog.comment_value() == "Исходный комментарий"
+        dialog.comment.setText("  Уточнение  ")
+        assert dialog.comment_value() == "Уточнение"
+        dialog.comment.clear()
+        assert dialog.comment_value() is None
+        dialog.comment.setText("   ")
+        assert dialog.comment_value() is None
+    finally:
+        dialog.close()
 
 
 def test_default_clock_is_moscow_wall_time():

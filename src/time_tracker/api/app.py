@@ -33,16 +33,20 @@ from time_tracker.domain.schedule import WorkSchedule
 from time_tracker.domain.settings import DefaultSchedule
 from time_tracker.domain.time import Clock, SystemClock, moscow_now
 from time_tracker.paths import project_root
+from time_tracker.storage.audit import AuditTrail
 from time_tracker.storage.backups import BackupManager
 from time_tracker.storage.repository import SQLiteRepository
 
 from . import errors as api_errors
+from .audit import RequestAudit, request_audit_context
 from .dependencies import compute_request_hash
 from .settings_schemas import (
     DefaultSettingsEnvelopeOut,
     SettingsPutBody,
 )
 from .schemas import (
+    AuditIntegrityOut,
+    AuditListOut,
     CalendarDayOut,
     CalendarMonthOut,
     CalendarPutBody,
@@ -61,7 +65,7 @@ from .schemas import (
     ToggleOut,
     TrackingStateOut,
 )
-from .security import resolve_token, verify_bearer
+from .security import resolve_audit_key, resolve_token, verify_bearer
 
 logger = logging.getLogger("time_tracker.api")
 
@@ -107,6 +111,7 @@ def _interval_payload(interval: Any, now: datetime) -> dict[str, Any]:
         "active": interval.end_at is None and interval.deleted_at is None,
         "version": interval.version,
         "deleted_at": interval.deleted_at,
+        "comment": interval.comment,
     }
 
 
@@ -126,6 +131,7 @@ def create_app(
     clock: Clock | None = None,
     token: str | None = None,
     project_dir: Path | None = None,
+    audit_key: bytes | None = None,
 ) -> FastAPI:
     """Фабрика приложения; все зависимости заменяемы для тестов."""
     base_dir = Path(project_dir) if project_dir is not None else project_root()
@@ -145,6 +151,17 @@ def create_app(
     else:
         repo = repository
     resolved_token = resolve_token(token, base_dir)
+    audit = RequestAudit(
+        repo,
+        AuditTrail(
+            repo,
+            key=resolve_audit_key(audit_key, base_dir),
+            now=clock_instance.now,
+        ),
+    )
+    startup_integrity = audit.trail.verify()
+    if not startup_integrity["valid"]:
+        logger.error("Целостность журнала аудита нарушена: %s", startup_integrity["error"])
 
     # Единый WorkSchedule с живым провайдером профиля: нормы во всех
     # динамических расчётах (state/calendar/reports) берутся из текущей
@@ -197,33 +214,63 @@ def create_app(
     app.state.clock = clock_instance
     app.state.project_dir = base_dir
     app.state.token = resolved_token
+    app.state.audit_trail = audit.trail
+
+    def _record_http_error_safely(request: Request, status: int, code: str) -> None:
+        try:
+            audit.record_http_error(request, status, code)
+        except Exception:
+            # Не подменяем первичный HTTP-ответ вторичным отказом журнала.
+            logger.exception("Не удалось записать HTTP-отказ в журнал аудита")
 
     @app.middleware("http")
     async def local_perimeter(request: Request, call_next: Callable[[Request], Any]) -> Any:
-        host = request.headers.get("host", "").rsplit(":", 1)[0].lower()
-        if host not in ALLOWED_HOSTS:
-            return api_errors.error_response(
-                403, "INVALID_HOST", "Доступ разрешён только с локальной машины"
-            )
-        if request.url.path != HEALTH_PATH:
-            try:
-                verify_bearer(request.headers.get("authorization"), resolved_token)
-            except api_errors.ApiError as exc:
-                return api_errors.error_response(
-                    exc.status_code, exc.code, exc.message, exc.details
+        request.state.audit_logged = False
+        request.state.audit_request_data = None
+        with request_audit_context(request):
+            host = request.headers.get("host", "").rsplit(":", 1)[0].lower()
+            if host not in ALLOWED_HOSTS:
+                response = api_errors.error_response(
+                    403, "INVALID_HOST", "Доступ разрешён только с локальной машины"
                 )
-        return await call_next(request)
+                _record_http_error_safely(request, 403, "INVALID_HOST")
+                return response
+            if request.url.path != HEALTH_PATH:
+                try:
+                    verify_bearer(request.headers.get("authorization"), resolved_token)
+                except api_errors.ApiError as exc:
+                    response = api_errors.error_response(
+                        exc.status_code, exc.code, exc.message, exc.details
+                    )
+                    _record_http_error_safely(request, exc.status_code, exc.code)
+                    return response
+            try:
+                response = await call_next(request)
+            except Exception:
+                _record_http_error_safely(request, 500, "INTERNAL_ERROR")
+                raise
+            if response.status_code >= 400:
+                code = getattr(request.state, "audit_error_code", f"HTTP_{response.status_code}")
+                _record_http_error_safely(request, response.status_code, code)
+            return response
 
     @app.exception_handler(TimeTrackerError)
     @app.exception_handler(api_errors.ApiError)
     async def _domain_error_handler(request: Request, exc: Exception) -> JSONResponse:
         assert isinstance(exc, (TimeTrackerError, api_errors.ApiError))
+        request.state.audit_error_code = exc.code
         return api_errors.error_response(
             exc.status_code, exc.code, exc.message, exc.details
         )
 
     @app.exception_handler(RequestValidationError)
     async def _validation_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+        request.state.audit_error_code = "VALIDATION_ERROR"
+        raw_body = await request.body()
+        audit.capture_body(request, raw_body)
+        request.state.audit_request_hash = compute_request_hash(
+            request.method, request.url.path, raw_body
+        )
         details = [
             {
                 "loc": ".".join(str(part) for part in error.get("loc", [])),
@@ -244,10 +291,12 @@ def create_app(
             401: "UNAUTHORIZED",
             403: "FORBIDDEN",
         }.get(exc.status_code, "HTTP_ERROR")
+        request.state.audit_error_code = code
         return api_errors.error_response(exc.status_code, code, str(exc.detail), {})
 
     @app.exception_handler(Exception)
     async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
+        request.state.audit_error_code = "INTERNAL_ERROR"
         logger.exception("Внутренняя ошибка API")
         return api_errors.error_response(
             500, "INTERNAL_ERROR", "Внутренняя ошибка сервера", {}
@@ -256,7 +305,11 @@ def create_app(
     async def _idempotency_context(request: Request) -> tuple[str | None, str]:
         raw_body = await request.body()
         key = request.headers.get("Idempotency-Key")
-        return key, compute_request_hash(request.method, request.url.path, raw_body)
+        request_hash = compute_request_hash(request.method, request.url.path, raw_body)
+        audit.capture_body(request, raw_body)
+        request.state.audit_idempotency_key = key
+        request.state.audit_request_hash = request_hash
+        return key, request_hash
 
     def _run_idempotent(
         key: str | None,
@@ -267,10 +320,7 @@ def create_app(
             status, body = operation()
             return status, jsonable_encoder(body)
 
-        if not key:
-            return encoded_operation()
-        status, body, _replayed = repo.run_idempotent(key, request_hash, encoded_operation)
-        return status, body or {}
+        return audit.run(key, request_hash, encoded_operation)
 
     @app.get(
         HEALTH_PATH,
@@ -385,7 +435,9 @@ def create_app(
         key, request_hash = await _idempotency_context(request)
 
         def operation() -> tuple[int, dict[str, Any]]:
-            interval = intervals_service.create(payload.start_at, payload.end_at)
+            interval = intervals_service.create(
+                payload.start_at, payload.end_at, comment=payload.comment
+            )
             return 201, _interval_payload(interval, clock_instance.now())
 
         status, body = _run_idempotent(key, request_hash, operation)
@@ -411,10 +463,17 @@ def create_app(
         key, request_hash = await _idempotency_context(request)
         start_at = payload.start_at if "start_at" in payload.model_fields_set else None
         end_at = payload.end_at if "end_at" in payload.model_fields_set else None
+        comment_change = (
+            {"comment": payload.comment} if "comment" in payload.model_fields_set else {}
+        )
 
         def operation() -> tuple[int, dict[str, Any]]:
             interval = intervals_service.update(
-                interval_id, start_at=start_at, end_at=end_at, version=payload.version
+                interval_id,
+                start_at=start_at,
+                end_at=end_at,
+                version=payload.version,
+                **comment_change,
             )
             return 200, _interval_payload(interval, clock_instance.now())
 
@@ -563,6 +622,23 @@ def create_app(
 
         status, body = _run_idempotent(key, request_hash, operation)
         return JSONResponse(status_code=status, content=body)
+
+    audit_tags = ["audit"]
+
+    @app.get(f"{API_PREFIX}/audit/events", response_model=AuditListOut, tags=audit_tags)
+    async def get_audit_events(
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+        before_id: int | None = Query(default=None, ge=1),
+    ) -> dict[str, Any]:
+        items, total = audit.trail.list_events(
+            limit=limit, offset=offset, before_id=before_id
+        )
+        return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+    @app.get(f"{API_PREFIX}/audit/integrity", response_model=AuditIntegrityOut, tags=audit_tags)
+    async def get_audit_integrity() -> dict[str, Any]:
+        return audit.trail.verify()
 
     settings_tags = ["settings"]
 

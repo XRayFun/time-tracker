@@ -32,6 +32,45 @@ def test_create_closed_interval() -> None:
     assert fetched.start_at == msk(2026, 12, 7, 9, 0, 0)
 
 
+def test_comment_normalization_and_update_semantics() -> None:
+    service, _repo, _clock = make_service()
+    interval = service.create(
+        msk(2026, 12, 7, 9, 0, 0),
+        msk(2026, 12, 7, 12, 0, 0),
+        comment="  Работа над задачей  ",
+    )
+    assert interval.comment == "Работа над задачей"
+    preserved = service.update(
+        interval.id,
+        end_at=msk(2026, 12, 7, 12, 30, 0),
+        version=interval.version,
+    )
+    assert preserved.comment == "Работа над задачей"
+    renamed = service.update(
+        interval.id, comment=" Новый комментарий ", version=preserved.version
+    )
+    assert renamed.comment == "Новый комментарий"
+    cleared = service.update(interval.id, comment=None, version=renamed.version)
+    assert cleared.comment is None
+    blank = service.create(
+        msk(2026, 12, 7, 13, 0, 0),
+        msk(2026, 12, 7, 14, 0, 0),
+        comment="   ",
+    )
+    assert blank.comment is None
+
+
+def test_comment_length_limit() -> None:
+    service, _repo, _clock = make_service()
+    with pytest.raises(ValidationError) as exc:
+        service.create(
+            msk(2026, 12, 7, 9, 0, 0),
+            msk(2026, 12, 7, 12, 0, 0),
+            comment="x" * 501,
+        )
+    assert exc.value.code == "INVALID_INTERVAL_COMMENT"
+
+
 def test_create_end_not_after_start_rejected() -> None:
     service, _repo, _clock = make_service()
     with pytest.raises(ValidationError) as exc:

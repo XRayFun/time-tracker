@@ -91,18 +91,27 @@ class FakeRepository:
             end_at=end_at,
             expected_version=active.version,
             updated_at=updated_at,
+            comment=active.comment,
         )
 
     def get_active_interval(self) -> WorkInterval | None:
         return self._active()
 
-    def create_interval(self, start_at: datetime, end_at: datetime, created_at: datetime) -> WorkInterval:
+    def create_interval(
+        self,
+        start_at: datetime,
+        end_at: datetime,
+        created_at: datetime,
+        *,
+        comment: str | None = None,
+    ) -> WorkInterval:
         item = WorkInterval(
             id=self._next_id,
             start_at=start_at,
             end_at=end_at,
             created_at=created_at,
             updated_at=created_at,
+            comment=comment,
         )
         self._next_id += 1
         self._intervals.append(item)
@@ -156,6 +165,7 @@ class FakeRepository:
         end_at: datetime | None,
         expected_version: int,
         updated_at: datetime,
+        comment: str | None = None,
     ) -> WorkInterval:
         item = self.get_interval(interval_id)
         assert item is not None
@@ -179,6 +189,7 @@ class FakeRepository:
             updated_at=updated_at,
             version=item.version + 1,
             deleted_at=item.deleted_at,
+            comment=comment,
         )
         self._intervals[self._intervals.index(item)] = updated
         return updated
@@ -194,6 +205,7 @@ class FakeRepository:
             updated_at=deleted_at,
             version=item.version + 1,
             deleted_at=deleted_at,
+            comment=item.comment,
         )
         self._intervals[self._intervals.index(item)] = updated
         return updated
@@ -214,6 +226,7 @@ class FakeRepository:
             updated_at=updated_at,
             version=item.version + 1,
             deleted_at=None,
+            comment=item.comment,
         )
         self._intervals[self._intervals.index(item)] = updated
         return updated

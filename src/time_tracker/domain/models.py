@@ -10,6 +10,7 @@ from .time import require_moscow_datetime
 
 OverrideKind = Literal["WORKDAY", "DAY_OFF"]
 RuleSource = Literal["TEMPLATE", "OVERRIDE"]
+INTERVAL_COMMENT_MAX_LENGTH = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +22,7 @@ class WorkInterval:
     updated_at: datetime
     version: int = 1
     deleted_at: datetime | None = None
+    comment: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "start_at", require_moscow_datetime(self.start_at))

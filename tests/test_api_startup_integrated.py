@@ -20,6 +20,7 @@ def test_default_startup_creates_database_token_and_one_daily_backup(tmp_path) -
     try:
         assert (tmp_path / "data" / "time-tracker.db").is_file()
         assert (tmp_path / "data" / "api-token").is_file()
+        assert (tmp_path / "data" / "audit-key").is_file()
         backups = BackupManager(
             tmp_path / "data" / "time-tracker.db",
             tmp_path / "data" / "backups",

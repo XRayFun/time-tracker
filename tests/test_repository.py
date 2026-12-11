@@ -84,6 +84,44 @@ def test_create_and_get_interval(tmp_path) -> None:
     repo.close()
 
 
+def test_create_update_and_clear_comment(tmp_path) -> None:
+    repo, _ = make_repo(tmp_path)
+    created = repo.create_interval(
+        moscow(2026, 12, 3, 9, 0, 0),
+        moscow(2026, 12, 3, 12, 0, 0),
+        BASE,
+        comment="Разработка",
+    )
+    assert created.comment == "Разработка"
+    without_comment_change = repo.update_interval(
+        created.id,
+        start_at=created.start_at,
+        end_at=created.end_at,
+        expected_version=created.version,
+        updated_at=BASE,
+    )
+    assert without_comment_change.comment == "Разработка"
+    renamed = repo.update_interval(
+        created.id,
+        start_at=created.start_at,
+        end_at=created.end_at,
+        expected_version=without_comment_change.version,
+        updated_at=BASE,
+        comment="Новая задача",
+    )
+    assert renamed.comment == "Новая задача"
+    cleared = repo.update_interval(
+        created.id,
+        start_at=created.start_at,
+        end_at=created.end_at,
+        expected_version=renamed.version,
+        updated_at=BASE,
+        comment=None,
+    )
+    assert cleared.comment is None
+    repo.close()
+
+
 def test_get_interval_not_found(tmp_path) -> None:
     repo, _ = make_repo(tmp_path)
     with pytest.raises(NotFoundError) as exc:
@@ -494,7 +532,7 @@ def test_pragmas_and_schema(tmp_path) -> None:
         row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()
     }
     assert "uq_one_active_interval" in indexes
-    assert [row[0] for row in conn.execute("SELECT version FROM schema_migrations")] == [1, 2]
+    assert [row[0] for row in conn.execute("SELECT version FROM schema_migrations")] == [1, 2, 3, 4]
     repo.close()
 
 
@@ -512,6 +550,78 @@ def test_db_level_unique_active_index(tmp_path) -> None:
 
 
 # ------------------------------------------------- миграции и предшествующий бэкап
+
+
+def test_migration_v3_adds_comment_to_existing_intervals(tmp_path) -> None:
+    db = tmp_path / "time-tracker.db"
+    clock = MutableClock()
+    repo = SQLiteRepository(db, now=clock, backup_dir=tmp_path / "backups")
+    repo.initialize()
+    interval = repo.create_interval(
+        moscow(2026, 12, 3, 9, 0, 0), moscow(2026, 12, 3, 12, 0, 0), BASE
+    )
+    repo.close()
+
+    # Воспроизводим схему v2: у прежних записей поля comment ещё не было.
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute("ALTER TABLE work_intervals DROP COLUMN comment")
+        conn.execute("DELETE FROM schema_migrations WHERE version = 3")
+        conn.commit()
+    finally:
+        conn.close()
+
+    migrated = SQLiteRepository(db, now=clock, backup_dir=tmp_path / "backups")
+    migrated.initialize()
+    try:
+        restored = migrated.get_interval(interval.id)
+        assert restored.comment is None
+        columns = {
+            row[1] for row in migrated._connection.execute("PRAGMA table_info(work_intervals)")
+        }
+        assert "comment" in columns
+        assert len(list((tmp_path / "backups").glob("*.db"))) == 1
+    finally:
+        migrated.close()
+
+
+def test_migration_v4_creates_empty_immutable_audit_for_existing_data(tmp_path) -> None:
+    db = tmp_path / "time-tracker.db"
+    clock = MutableClock()
+    repo = SQLiteRepository(db, now=clock, backup_dir=tmp_path / "backups")
+    repo.initialize()
+    interval = repo.create_interval(
+        moscow(2026, 12, 3, 9, 0, 0),
+        moscow(2026, 12, 3, 12, 0, 0),
+        BASE,
+        comment="Сохранить при миграции",
+    )
+    repo.close()
+
+    # Возвращаем временную БД в схему v3 с уже существующими записями.
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute("DROP TABLE audit_events")
+        conn.execute("DELETE FROM schema_migrations WHERE version = 4")
+        conn.commit()
+    finally:
+        conn.close()
+
+    migrated = SQLiteRepository(db, now=clock, backup_dir=tmp_path / "backups")
+    migrated.initialize()
+    try:
+        assert migrated.get_interval(interval.id).comment == "Сохранить при миграции"
+        assert migrated._connection.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+        triggers = {
+            row[0]
+            for row in migrated._connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit_events'"
+            )
+        }
+        assert triggers == {"audit_events_no_update", "audit_events_no_delete"}
+        assert len(list((tmp_path / "backups").glob("*.db"))) == 1
+    finally:
+        migrated.close()
 
 
 def test_migration_creates_pre_backup(tmp_path, monkeypatch) -> None:
@@ -543,7 +653,7 @@ def test_migration_creates_pre_backup(tmp_path, monkeypatch) -> None:
             row[0]
             for row in repo2._connection.execute("SELECT version FROM schema_migrations").fetchall()
         ]
-        assert versions == [1, 2]
+        assert versions == [1, 2, 3, 4]
         assert repo2.get_interval(interval.id).id == interval.id
 
         backups = sorted((tmp_path / "backups").glob("*.db"))

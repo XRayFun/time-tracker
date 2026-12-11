@@ -18,6 +18,7 @@ DEFAULT_BASE_URL = "http://127.0.0.1:8765/api/v1"
 TOKEN_ENV = "TIME_TRACKER_API_TOKEN"
 DEFAULT_TIMEOUT = 5.0
 USER_AGENT = "time-tracker-ui/0.1"
+_COMMENT_UNCHANGED = object()
 
 
 class ApiClientError(Exception):
@@ -214,13 +215,17 @@ class ApiClient:
         start_at: str,
         end_at: str,
         *,
+        comment: str | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
+        body: dict[str, Any] = {"start_at": start_at, "end_at": end_at}
+        if comment is not None:
+            body["comment"] = comment
         extra_headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         result = self.request(
             "POST",
             "intervals",
-            json_body={"start_at": start_at, "end_at": end_at},
+            json_body=body,
             extra_headers=extra_headers,
         )
         return result if isinstance(result, dict) else {}
@@ -232,6 +237,7 @@ class ApiClient:
         *,
         start_at: str | None = None,
         end_at: str | None = None,
+        comment: str | None | object = _COMMENT_UNCHANGED,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"version": version}
@@ -239,6 +245,8 @@ class ApiClient:
             body["start_at"] = start_at
         if end_at is not None:
             body["end_at"] = end_at
+        if comment is not _COMMENT_UNCHANGED:
+            body["comment"] = comment
         extra_headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         result = self.request(
             "PATCH",
@@ -301,7 +309,22 @@ class ApiClient:
         result = self.request("POST", "calendar/transfer", json_body=body)
         return result if isinstance(result, dict) else {}
 
-    # ------------------------------------------------------------- settings
+    # ---------------------------------------------------------------- audit
+
+    def audit_events(
+        self, *, limit: int = 100, offset: int = 0, before_id: int | None = None
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if before_id is not None:
+            params["before_id"] = before_id
+        result = self.request("GET", "audit/events", params=params)
+        return result if isinstance(result, dict) else {"items": [], "total": 0}
+
+    def audit_integrity(self) -> dict[str, Any]:
+        result = self.request("GET", "audit/integrity")
+        return result if isinstance(result, dict) else {}
+
+    # ------------------------------------------------------------- calendar
 
     def get_default_settings(self) -> dict[str, Any]:
         """GET /settings/defaults: {version, updated_at, schedule{...}}."""

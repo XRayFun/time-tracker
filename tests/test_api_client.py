@@ -119,6 +119,27 @@ def test_create_update_delete_restore(fake_backend):
     assert client.restore_interval(42)["version"] == 3
 
 
+def test_interval_comments_and_patch_omission(fake_backend):
+    routes, seen, base = fake_backend
+    routes[("POST", "/intervals")] = 201, {"id": 42, "version": 1}
+    routes[("PATCH", "/intervals/42")] = 200, {"id": 42, "version": 2}
+    client = make_client(base)
+
+    client.create_interval(
+        "2026-12-03T09:00:00+03:00",
+        "2026-12-03T12:00:00+03:00",
+        comment="Разработка",
+    )
+    assert seen["body"]["comment"] == "Разработка"
+
+    client.update_interval(42, 1, comment="Уточнение")
+    assert seen["body"] == {"version": 1, "comment": "Уточнение"}
+    client.update_interval(42, 2, comment=None)
+    assert seen["body"] == {"version": 2, "comment": None}
+    client.update_interval(42, 3, end_at="2026-12-03T13:00:00+03:00")
+    assert seen["body"] == {"version": 3, "end_at": "2026-12-03T13:00:00+03:00"}
+
+
 def test_create_interval_can_send_idempotency_key(fake_backend):
     routes, seen, base = fake_backend
     routes[("POST", "/intervals")] = 201, {"id": 42, "version": 1}
@@ -148,6 +169,20 @@ def test_create_interval_can_send_idempotency_key(fake_backend):
         idempotency_key="sheets-day-off-test",
     )
     assert seen["idempotency_key"] == "sheets-day-off-test"
+
+
+def test_audit_read_methods(fake_backend):
+    routes, seen, base = fake_backend
+    routes[("GET", "/audit/events")] = 200, {"items": [], "total": 0}
+    routes[("GET", "/audit/integrity")] = 200, {"valid": True, "checked_events": 0}
+    client = make_client(base)
+    assert client.audit_events(limit=50, offset=10)["total"] == 0
+    assert "limit=50" in seen["path"] and "offset=10" in seen["path"]
+    client.audit_events(limit=500, before_id=201)
+    assert "before_id=201" in seen["path"]
+    assert "limit=500" in seen["path"]
+    assert client.audit_integrity()["valid"] is True
+    assert seen["path"] == "/api/v1/audit/integrity"
 
 
 def test_calendar_methods(fake_backend):

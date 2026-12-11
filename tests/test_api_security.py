@@ -101,6 +101,20 @@ class TestTokenManagement:
         monkeypatch.setenv("TIME_TRACKER_API_TOKEN", "env-token")
         assert security.resolve_token(None, tmp_path) == "env-token"
 
+    def test_audit_hmac_key_is_persistent_separate_and_env_aware(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("TIME_TRACKER_AUDIT_KEY", raising=False)
+        token = security.resolve_token(None, tmp_path)
+        first = security.resolve_audit_key(None, tmp_path)
+        second = security.resolve_audit_key(None, tmp_path)
+        assert first == second
+        assert len(first) == 32
+        assert first.hex() != token
+        assert (tmp_path / "data" / "audit-key").is_file()
+        replacement = b"r" * 32
+        monkeypatch.setenv("TIME_TRACKER_AUDIT_KEY", replacement.hex())
+        assert security.resolve_audit_key(None, tmp_path) == replacement
+        assert security.resolve_audit_key(b"e" * 32, tmp_path) == b"e" * 32
+
     def test_compare_digest_semantics(self):
         with pytest.raises(security.ApiError) as wrong:
             security.verify_bearer("Bearer nope", "secret")

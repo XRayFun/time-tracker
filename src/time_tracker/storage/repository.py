@@ -20,7 +20,8 @@ from . import settings as settings_storage
 
 _MOSCOW = ZoneInfo("Europe/Moscow")
 
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 4
+_COMMENT_UNCHANGED = object()
 
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     1: (
@@ -71,6 +72,46 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     # v2: операторы резолвятся через settings_storage.migration_2_statements()
     # в момент применения (см. _migrate).
     2: (),
+    # v3: необязательный комментарий к рабочему интервалу.
+    3: ("ALTER TABLE work_intervals ADD COLUMN comment TEXT",),
+    # v4: append-only аудит API. HMAC/цепочку вычисляет storage.audit.
+    4: (
+        """
+        CREATE TABLE IF NOT EXISTS audit_events (
+            event_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            occurred_at      TEXT NOT NULL,
+            actor            TEXT NOT NULL,
+            user_agent       TEXT,
+            method           TEXT NOT NULL,
+            action           TEXT NOT NULL,
+            path             TEXT NOT NULL,
+            entity_type      TEXT NOT NULL,
+            entity_id        TEXT,
+            request_json     TEXT,
+            response_status  INTEGER NOT NULL CHECK (response_status BETWEEN 100 AND 599),
+            response_json    TEXT,
+            outcome          TEXT NOT NULL CHECK (outcome IN ('SUCCESS', 'REPLAYED', 'ERROR')),
+            error_code       TEXT,
+            idempotency_key_hash TEXT,
+            request_hash     TEXT NOT NULL,
+            previous_hash    TEXT NOT NULL,
+            entry_hash       TEXT NOT NULL UNIQUE
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_audit_occurred_at ON audit_events (occurred_at)",
+        "CREATE INDEX IF NOT EXISTS ix_audit_entity ON audit_events (entity_type, entity_id)",
+        "CREATE INDEX IF NOT EXISTS ix_audit_action ON audit_events (action)",
+        """
+        CREATE TRIGGER IF NOT EXISTS audit_events_no_update
+        BEFORE UPDATE ON audit_events
+        BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS audit_events_no_delete
+        BEFORE DELETE ON audit_events
+        BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END
+        """,
+    ),
 }
 
 
@@ -180,15 +221,20 @@ class SQLiteRepository:
                     self._tx_depth -= 1
                 return
             self._tx_depth = 1
-            conn.execute("BEGIN IMMEDIATE")
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 yield conn
+                conn.execute("COMMIT")
             except BaseException:
-                conn.execute("ROLLBACK")
-                self._tx_depth = 0
+                # COMMIT тоже может упасть: нельзя оставлять активную
+                # транзакцию и tx_depth=1 для следующих операций соединения.
+                try:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                finally:
+                    self._tx_depth = 0
                 raise
             else:
-                conn.execute("COMMIT")
                 self._tx_depth = 0
 
     # ------------------------------------------------------------- validation
@@ -226,6 +272,7 @@ class SQLiteRepository:
             updated_at=parse_moscow_datetime(row["updated_at"]),
             version=int(row["version"]),
             deleted_at=parse_moscow_datetime(row["deleted_at"]) if row["deleted_at"] is not None else None,
+            comment=row["comment"],
         )
 
     # -------------------------------------------------------------- intervals
@@ -313,7 +360,14 @@ class SQLiteRepository:
         ).fetchone()
         return self._interval_from_row(row) if row is not None else None
 
-    def create_interval(self, start_at: datetime, end_at: datetime, created_at: datetime) -> WorkInterval:
+    def create_interval(
+        self,
+        start_at: datetime,
+        end_at: datetime,
+        created_at: datetime,
+        *,
+        comment: str | None = None,
+    ) -> WorkInterval:
         start_at = require_moscow_datetime(start_at)
         end_at = require_moscow_datetime(end_at)
         created_at = require_moscow_datetime(created_at)
@@ -323,13 +377,15 @@ class SQLiteRepository:
             if conflicts:
                 self._raise_overlap(conflicts)
             cursor = self._connection.execute(
-                "INSERT INTO work_intervals (start_at, end_at, created_at, updated_at, version, deleted_at) "
-                "VALUES (?, ?, ?, ?, 1, NULL)",
+                "INSERT INTO work_intervals "
+                "(start_at, end_at, created_at, updated_at, version, deleted_at, comment) "
+                "VALUES (?, ?, ?, ?, 1, NULL, ?)",
                 (
                     format_moscow(start_at),
                     format_moscow(end_at),
                     format_moscow(created_at),
                     format_moscow(created_at),
+                    comment,
                 ),
             )
             return self.get_interval(int(cursor.lastrowid))
@@ -444,6 +500,7 @@ class SQLiteRepository:
         end_at: datetime | None,
         expected_version: int,
         updated_at: datetime,
+        comment: str | None | object = _COMMENT_UNCHANGED,
     ) -> WorkInterval:
         updated_at = require_moscow_datetime(updated_at)
         with self.write_transaction():
@@ -460,6 +517,7 @@ class SQLiteRepository:
                 )
             new_start = require_moscow_datetime(start_at) if start_at is not None else current.start_at
             new_end = require_moscow_datetime(end_at) if end_at is not None else current.end_at
+            new_comment = current.comment if comment is _COMMENT_UNCHANGED else comment
             self._check_bounds(new_start, new_end)
             conflicts = self._overlap_conflicts(new_start, new_end, exclude_id=interval_id)
             if conflicts:
@@ -467,11 +525,12 @@ class SQLiteRepository:
             if new_end is None and current.end_at is not None:
                 self._ensure_no_active()
             self._connection.execute(
-                "UPDATE work_intervals SET start_at = ?, end_at = ?, updated_at = ?, version = version + 1 "
-                "WHERE id = ?",
+                "UPDATE work_intervals SET start_at = ?, end_at = ?, comment = ?, "
+                "updated_at = ?, version = version + 1 WHERE id = ?",
                 (
                     format_moscow(new_start),
                     format_moscow(new_end) if new_end is not None else None,
+                    new_comment,
                     format_moscow(updated_at),
                     interval_id,
                 ),

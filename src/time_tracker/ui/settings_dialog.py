@@ -21,12 +21,14 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QPushButton,
     QSpinBox,
     QTimeEdit,
     QVBoxLayout,
     QWidget,
 )
 
+from .audit_dialog import AuditDialog
 from .autostart import AutostartController
 from .calendar_dialog import format_minutes
 
@@ -159,7 +161,17 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
         self._buttons = buttons
-        layout.addWidget(buttons)
+        buttons_row = QHBoxLayout()
+        self.audit_button = QPushButton("Журнал изменений…", self)
+        self.audit_button.setToolTip("Просмотр аудита и экспорт в CSV")
+        self.audit_button.clicked.connect(self._open_audit)
+        buttons_row.addWidget(self.audit_button)
+        buttons_row.addStretch(1)
+        buttons_row.addWidget(self._buttons)
+        layout.addLayout(buttons_row)
+
+    def _open_audit(self) -> None:
+        AuditDialog(self.client, self.executor, parent=self).exec()
 
     @staticmethod
     def _time_edit() -> QTimeEdit:

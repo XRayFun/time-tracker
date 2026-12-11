@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from time_tracker.domain.models import INTERVAL_COMMENT_MAX_LENGTH
+
 MOSCOW_OFFSET = timedelta(hours=3)
 ISO_MOSCOW = "%Y-%m-%dT%H:%M:%S+03:00"
 
@@ -65,6 +67,7 @@ class IntervalDialog(QDialog):
         end_at: datetime | None = None,
         version: int | None = None,
         interval_id: int | None = None,
+        comment: str | None = None,
         default_work_start: str | None = None,
         default_work_end: str | None = None,
     ) -> None:
@@ -124,14 +127,16 @@ class IntervalDialog(QDialog):
         # Создание через POST /intervals допустимо только для закрытого интервала.
         self.closed_check.setEnabled(False)
 
-        self.comment = QLineEdit()
-        self.comment.setPlaceholderText("Комментарий (не отправляется в API v1)")
-        self.comment.setVisible(False)
+        grid.addWidget(QLabel("Комментарий (необязательно):"), 2, 0)
+        self.comment = QLineEdit(comment or "")
+        self.comment.setPlaceholderText("Например, задача или результат работы")
+        self.comment.setMaxLength(INTERVAL_COMMENT_MAX_LENGTH)
+        self.comment.setClearButtonEnabled(True)
+        grid.addWidget(self.comment, 2, 1, 1, 2)
 
-        grid.addWidget(QLabel("Часовой пояс: UTC+03:00 (Europe/Moscow)"), 2, 0, 1, 3)
+        grid.addWidget(QLabel("Часовой пояс: UTC+03:00 (Europe/Moscow)"), 3, 0, 1, 3)
         layout.addLayout(grid)
         layout.addWidget(self.closed_check)
-        layout.addWidget(self.comment)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, parent=self
@@ -165,6 +170,9 @@ class IntervalDialog(QDialog):
             return None
         return self._collect(self.end_date.date(), self.end_time.time())
 
+    def comment_value(self) -> str | None:
+        return self.comment.text().strip() or None
+
     def start_iso(self) -> str:
         return self.start_value().strftime(ISO_MOSCOW)
 
@@ -179,6 +187,9 @@ class IntervalDialog(QDialog):
             return "Создание возможно только для закрытого интервала."
         if end <= self.start_value():
             return "Окончание должно быть позже начала."
+        comment = self.comment_value()
+        if comment is not None and len(comment) > INTERVAL_COMMENT_MAX_LENGTH:
+            return f"Комментарий не должен превышать {INTERVAL_COMMENT_MAX_LENGTH} символов."
         return None
 
     # ------------------------------------------------------------- accept
