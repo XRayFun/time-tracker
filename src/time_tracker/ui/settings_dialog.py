@@ -14,6 +14,7 @@ from typing import Any
 from PySide6.QtCore import Qt, QTime, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QGridLayout,
@@ -31,6 +32,8 @@ from PySide6.QtWidgets import (
 from .audit_dialog import AuditDialog
 from .autostart import AutostartController
 from .calendar_dialog import format_minutes
+from .i18n import available_languages, current_language, language_manager, select_language, tr, weekday_names
+from .preferences import UiPreferences
 
 WEEKDAY_RU = [
     "Понедельник", "Вторник", "Среда", "Четверг",
@@ -66,20 +69,24 @@ class SettingsDialog(QDialog):
         executor: Any,
         *,
         autostart: AutostartController | None = None,
+        preferences: UiPreferences | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.client = client
         self.executor = executor
         self._autostart = autostart
+        self._preferences = preferences or UiPreferences()
         self._version = 0
         self._idempotency_key: str | None = None
         self._save_in_flight = False
         self._load_in_flight = False
+        self._error_refresh = None
 
-        self.setWindowTitle("Настройки")
+        self.setWindowTitle(tr("Настройки"))
         self.setMinimumWidth(460)
         self._build_ui()
+        language_manager().language_changed.connect(self._retranslate_ui)
         self._set_controls_enabled(False)
         self._load()
 
@@ -88,7 +95,23 @@ class SettingsDialog(QDialog):
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
 
+        self.language_box = QGroupBox(tr("Интерфейс"), self)
+        language_layout = QGridLayout(self.language_box)
+        self.language_label = QLabel(tr("Язык:"), self.language_box)
+        self.language_combo = QComboBox(self.language_box)
+        for code, name in available_languages():
+            self.language_combo.addItem(name, code)
+        self.language_combo.setCurrentIndex(max(0, self.language_combo.findData(current_language())))
+        language_layout.addWidget(self.language_label, 0, 0)
+        language_layout.addWidget(self.language_combo, 0, 1)
+        self.language_hint = QLabel(tr("Выбор языка применяется сразу."), self.language_box)
+        self.language_hint.setWordWrap(True)
+        language_layout.addWidget(self.language_hint, 1, 0, 1, 2)
+        layout.addWidget(self.language_box)
+        self.language_combo.currentIndexChanged.connect(self._change_language)
+
         schedule_box = QGroupBox("График по умолчанию", self)
+        self.schedule_box = schedule_box
         schedule_layout = QVBoxLayout(schedule_box)
 
         times = QGridLayout()
@@ -96,6 +119,7 @@ class SettingsDialog(QDialog):
         self.work_end = self._time_edit()
         self.lunch_start = self._time_edit()
         self.lunch_end = self._time_edit()
+        self.time_labels: list[tuple[str, QLabel]] = []
         for row, (caption, edit) in enumerate(
             (
                 ("Начало работы:", self.work_start),
@@ -104,18 +128,26 @@ class SettingsDialog(QDialog):
                 ("Окончание обеда:", self.lunch_end),
             )
         ):
-            times.addWidget(QLabel(caption, schedule_box), row, 0)
+            label = QLabel(caption, schedule_box)
+            self.time_labels.append((caption, label))
+            times.addWidget(label, row, 0)
             times.addWidget(edit, row, 1)
         schedule_layout.addLayout(times)
 
         days_grid = QGridLayout()
-        days_grid.addWidget(QLabel("День", schedule_box), 0, 0)
-        days_grid.addWidget(QLabel("Работает", schedule_box), 0, 1)
-        days_grid.addWidget(QLabel("Норма, мин", schedule_box), 0, 2)
+        self.day_header = QLabel("День", schedule_box)
+        self.working_header = QLabel("Работает", schedule_box)
+        self.norm_header = QLabel("Норма, мин", schedule_box)
+        days_grid.addWidget(self.day_header, 0, 0)
+        days_grid.addWidget(self.working_header, 0, 1)
+        days_grid.addWidget(self.norm_header, 0, 2)
         self.day_checks: list[QCheckBox] = []
         self.day_norms: list[QSpinBox] = []
+        self.weekday_labels: list[QLabel] = []
         for weekday in range(7):
-            days_grid.addWidget(QLabel(WEEKDAY_RU[weekday], schedule_box), weekday + 1, 0)
+            weekday_label = QLabel(WEEKDAY_RU[weekday], schedule_box)
+            self.weekday_labels.append(weekday_label)
+            days_grid.addWidget(weekday_label, weekday + 1, 0)
             check = QCheckBox(schedule_box)
             check.stateChanged.connect(self._update_totals)
             norm = QSpinBox(schedule_box)
@@ -131,18 +163,19 @@ class SettingsDialog(QDialog):
             days_grid.addWidget(norm, weekday + 1, 2)
         schedule_layout.addLayout(days_grid)
 
-        self.totals_label = QLabel("Норма за неделю: —", schedule_box)
+        self.totals_label = QLabel(tr("Норма за неделю: —"), schedule_box)
         schedule_layout.addWidget(self.totals_label)
         layout.addWidget(schedule_box)
 
         startup_box = QGroupBox("Запуск", self)
+        self.startup_box = startup_box
         startup_layout = QVBoxLayout(startup_box)
-        self.start_minimized_check = QCheckBox("Запускать свёрнутым", startup_box)
+        self.start_minimized_check = QCheckBox(tr("Запускать свёрнутым"), startup_box)
         self.start_minimized_check.setChecked(True)
         startup_layout.addWidget(self.start_minimized_check)
         if self._autostart is not None:
             self.autostart_check = QCheckBox(
-                "Запускать при входе в систему", startup_box
+                tr("Запускать при входе в систему"), startup_box
             )
             self.autostart_check.setChecked(self._readback_autostart())
             startup_layout.addWidget(self.autostart_check)
@@ -156,19 +189,59 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.error_label)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, parent=self)
-        buttons.button(QDialogButtonBox.Ok).setText("Сохранить")
-        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
+        buttons.button(QDialogButtonBox.Ok).setText(tr("Сохранить"))
+        buttons.button(QDialogButtonBox.Cancel).setText(tr("Отмена"))
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
         self._buttons = buttons
         buttons_row = QHBoxLayout()
-        self.audit_button = QPushButton("Журнал изменений…", self)
-        self.audit_button.setToolTip("Просмотр аудита и экспорт в CSV")
+        self.audit_button = QPushButton(tr("Журнал изменений…"), self)
+        self.audit_button.setToolTip(tr("Просмотр аудита и экспорт в CSV"))
         self.audit_button.clicked.connect(self._open_audit)
         buttons_row.addWidget(self.audit_button)
         buttons_row.addStretch(1)
         buttons_row.addWidget(self._buttons)
         layout.addLayout(buttons_row)
+        self._retranslate_ui()
+
+    def _retranslate_ui(self, _code: str = "") -> None:
+        self.setWindowTitle(tr("Настройки"))
+        self.language_box.setTitle(tr("Интерфейс"))
+        self.language_label.setText(tr("Язык:"))
+        self.language_hint.setText(tr("Выбор языка применяется сразу."))
+        self.schedule_box.setTitle(tr("График по умолчанию"))
+        for source, label in self.time_labels:
+            label.setText(tr(source))
+        self.day_header.setText(tr("День"))
+        self.working_header.setText(tr("Работает"))
+        self.norm_header.setText(tr("Норма, мин"))
+        for label, name in zip(self.weekday_labels, weekday_names()):
+            label.setText(name)
+        self.startup_box.setTitle(tr("Запуск"))
+        self.start_minimized_check.setText(tr("Запускать свёрнутым"))
+        if self.autostart_check is not None:
+            self.autostart_check.setText(tr("Запускать при входе в систему"))
+        self.audit_button.setText(tr("Журнал изменений…"))
+        self.audit_button.setToolTip(tr("Просмотр аудита и экспорт в CSV"))
+        self._buttons.button(QDialogButtonBox.Ok).setText(tr("Сохранить"))
+        self._buttons.button(QDialogButtonBox.Cancel).setText(tr("Отмена"))
+        self._update_totals()
+        if self._error_refresh is not None:
+            self._error_refresh()
+
+    def _change_language(self, _index: int) -> None:
+        code = self.language_combo.currentData()
+        if not code:
+            return
+        try:
+            select_language(str(code), self._preferences)
+        except OSError as exc:
+            # Язык уже применён, но явно сообщаем, что выбор не сохранился.
+            QMessageBox.critical(
+                self,
+                tr("Сохранение настроек"),
+                tr("Не удалось сохранить язык: {message}", message=exc),
+            )
 
     def _open_audit(self) -> None:
         AuditDialog(self.client, self.executor, parent=self).exec()
@@ -190,7 +263,7 @@ class SettingsDialog(QDialog):
     def _apply_loaded(self, data: Any) -> None:
         self._load_in_flight = False
         if not isinstance(data, dict) or not isinstance(data.get("schedule"), dict):
-            self._on_load_error(ValueError("Некорректный ответ настроек"))
+            self._on_load_error(ValueError(tr("Некорректный ответ настроек")))
             return
         schedule = data["schedule"]
         self._version = int(data.get("version") or 0)
@@ -228,6 +301,7 @@ class SettingsDialog(QDialog):
         if self.autostart_check is not None:
             self.autostart_check.setChecked(self._readback_autostart())
         self._update_totals()
+        self._error_refresh = None
         self.error_label.setText("")
         self._set_controls_enabled(True)
 
@@ -235,7 +309,10 @@ class SettingsDialog(QDialog):
         self._load_in_flight = False
         self._set_controls_enabled(False)
         message = getattr(exc, "message", None) or str(exc)
-        self.error_label.setText(f"Не удалось загрузить настройки: {message}")
+        self._error_refresh = lambda: self.error_label.setText(
+            tr("Не удалось загрузить настройки: {message}", message=message)
+        )
+        self._error_refresh()
 
     # ------------------------------------------------------------- collect
 
@@ -261,12 +338,15 @@ class SettingsDialog(QDialog):
 
     def validate(self) -> str | None:
         if not self.work_end.time() > self.work_start.time():
-            return "Окончание работы должно быть позже начала работы."
+            return tr("Окончание работы должно быть позже начала работы.")
         if not self.lunch_end.time() > self.lunch_start.time():
-            return "Окончание обеда должно быть позже начала обеда."
+            return tr("Окончание обеда должно быть позже начала обеда.")
         for weekday in range(7):
             if self.day_checks[weekday].isChecked() and self.day_norms[weekday].value() <= 0:
-                return f"Норма для {WEEKDAY_RU[weekday].lower()} должна быть больше 0."
+                return tr(
+                    "Норма для {weekday} должна быть больше 0.",
+                    weekday=weekday_names()[weekday].lower(),
+                )
         return None
 
     def _update_totals(self) -> None:
@@ -274,7 +354,7 @@ class SettingsDialog(QDialog):
             spin.value() for spin in self.day_norms if spin.isEnabled() and spin.value() > 0
         )
         self.totals_label.setText(
-            f"Норма за неделю: {format_minutes(total)}" if total else "Норма за неделю: 0"
+            tr("Норма за неделю: {norm}", norm=format_minutes(total) if total else "0")
         )
 
     # ---------------------------------------------------------------- save
@@ -285,7 +365,7 @@ class SettingsDialog(QDialog):
             return
         error = self.validate()
         if error:
-            QMessageBox.warning(self, "Проверка данных", error)
+            QMessageBox.warning(self, tr("Проверка данных"), error)
             return
         schedule = self.collect_schedule()
         version = self._version
@@ -335,9 +415,8 @@ class SettingsDialog(QDialog):
         message = getattr(exc, "message", None) or str(exc)
         QMessageBox.warning(
             self,
-            "Частичное сохранение",
-            "График сохранён, но применить автозапуск не удалось: "
-            f"{message}",
+            tr("Частичное сохранение"),
+            tr("График сохранён, но применить автозапуск не удалось: {message}", message=message),
         )
         self.accept()
 
@@ -347,13 +426,17 @@ class SettingsDialog(QDialog):
         message = getattr(exc, "message", None) or str(exc)
         code = getattr(exc, "code", "")
         status = getattr(exc, "status", 0)
-        text = message
-        if code and code != "UNKNOWN":
-            text += f" (код {code})"
-        if status == 422:
-            text = "Конфликт версии или некорректные данные: " + text
-        self.error_label.setText(text)
-        QMessageBox.critical(self, "Сохранение настроек", text)
+        def render_error() -> str:
+            text = message
+            if code and code != "UNKNOWN":
+                text += " " + tr("(код {code})", code=code)
+            if status == 422:
+                text = tr("Конфликт версии или некорректные данные: {message}", message=text)
+            return text
+
+        self._error_refresh = lambda: self.error_label.setText(render_error())
+        self._error_refresh()
+        QMessageBox.critical(self, tr("Сохранение настроек"), render_error())
 
     # ------------------------------------------------------------- helpers
 

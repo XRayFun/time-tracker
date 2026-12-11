@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
+from .i18n import language_manager, tr
 from .icons import load_app_icon
 
 
@@ -24,24 +25,26 @@ class TrayController:
         self._on_settings = on_settings
         self._enabled = False
         self._active = False
+        self._backend_available = False
         self.icon = QSystemTrayIcon(load_app_icon(), parent=window)
-        self.icon.setToolTip("Time Tracker — подключение к backend…")
+        self.icon.setToolTip(tr("Time Tracker — подключение к backend…"))
 
         self.menu = QMenu(window)
-        self.show_action = self.menu.addAction("Открыть Time Tracker")
+        self.show_action = self.menu.addAction(tr("Открыть Time Tracker"))
         self.show_action.triggered.connect(self.show_window)
-        self.toggle_action = self.menu.addAction("Переключить учёт")
+        self.toggle_action = self.menu.addAction(tr("Переключить учёт"))
         self.toggle_action.triggered.connect(self._on_toggle)
         self.settings_action = None
         if on_settings is not None:
-            self.settings_action = self.menu.addAction("Настройки…")
+            self.settings_action = self.menu.addAction(tr("Настройки…"))
             self.settings_action.triggered.connect(on_settings)
         self.menu.addSeparator()
-        self.exit_action = self.menu.addAction("Выход")
+        self.exit_action = self.menu.addAction(tr("Выход"))
         self.exit_action.triggered.connect(self._on_exit)
         self.icon.setContextMenu(self.menu)
         self.icon.activated.connect(self._on_activated)
         self.set_state(active=False, backend_available=False, enabled=False)
+        language_manager().language_changed.connect(self.retranslate)
 
     @staticmethod
     def available() -> bool:
@@ -59,18 +62,26 @@ class TrayController:
         self._window.raise_()
         self._window.activateWindow()
 
+    def retranslate(self) -> None:
+        self.show_action.setText(tr("Открыть Time Tracker"))
+        if self.settings_action is not None:
+            self.settings_action.setText(tr("Настройки…"))
+        self.exit_action.setText(tr("Выход"))
+        self.toggle_action.setText(tr("Завершить учёт") if self._active else tr("Начать учёт"))
+        self.toggle_action.setEnabled(self._enabled)
+        if not self._backend_available:
+            tooltip = tr("Time Tracker — backend недоступен")
+        elif self._active:
+            tooltip = tr("Time Tracker — работа идёт; клик — завершить учёт")
+        else:
+            tooltip = tr("Time Tracker — работа не идёт; клик — начать учёт")
+        self.icon.setToolTip(tooltip)
+
     def set_state(self, *, active: bool, backend_available: bool, enabled: bool) -> None:
         self._active = active
         self._enabled = enabled
-        self.toggle_action.setText("Завершить учёт" if active else "Начать учёт")
-        self.toggle_action.setEnabled(enabled)
-        if not backend_available:
-            tooltip = "Time Tracker — backend недоступен"
-        elif active:
-            tooltip = "Time Tracker — работа идёт; клик — завершить учёт"
-        else:
-            tooltip = "Time Tracker — работа не идёт; клик — начать учёт"
-        self.icon.setToolTip(tooltip)
+        self._backend_available = backend_available
+        self.retranslate()
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         # Только одиночный левый клик; правая кнопка открывает меню Qt,

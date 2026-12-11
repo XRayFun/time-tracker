@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from .api_client import ApiClient, ApiClientError
 from .autostart import AutostartController
 from .calendar_dialog import CalendarDialog, format_minutes, month_label
+from .i18n import format_date, language_manager, tr
 from .interval_dialog import IntervalDialog
 from .icons import load_app_icon
 from .settings_dialog import SettingsDialog
@@ -48,9 +49,8 @@ BTN_STOP = "Завершить работу"
 
 
 def fmt_hm(seconds: float) -> str:
-    """`N ч MM мин`; нулевое значение — `0 ч 00 мин` (после округления)."""
-    total_minutes = (int(seconds) + 30) // 60
-    return f"{total_minutes // 60} ч {total_minutes % 60:02d} мин"
+    """Локализованная длительность с округлением до целых минут."""
+    return format_minutes((int(seconds) + 30) // 60)
 
 
 def fmt_hms(seconds: float) -> str:
@@ -158,6 +158,7 @@ class MainWindow(QMainWindow):
         self._exiting = False
         self._settings_in_flight = False
         self._defaults_in_flight = False
+        self._backend_error = ""
         try:
             self._autostart: AutostartController | None = AutostartController(
                 start_minimized=start_minimized
@@ -165,7 +166,7 @@ class MainWindow(QMainWindow):
         except RuntimeError:
             self._autostart = None
 
-        self.setWindowTitle("Учёт рабочего времени")
+        self.setWindowTitle(tr("Учёт рабочего времени"))
         self.setWindowIcon(load_app_icon())
         self.setMinimumSize(720, 560)
         self._build_ui()
@@ -177,6 +178,7 @@ class MainWindow(QMainWindow):
             on_settings=self._open_settings,
         )
         self._tray.show()
+        language_manager().language_changed.connect(self._retranslate_ui)
 
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(poll_interval_ms)
@@ -212,29 +214,30 @@ class MainWindow(QMainWindow):
         central = QWidget(self)
         layout = QVBoxLayout(central)
 
-        self.status_label = QLabel("Статус: подключение к backend…")
-        self.elapsed_label = QLabel("Текущий интервал: —")
-        self.today_label = QLabel("Сегодня: —")
+        self.status_label = QLabel(tr("Статус: подключение к backend…"))
+        self.elapsed_label = QLabel(tr("Текущий интервал: —"))
+        self.today_label = QLabel(tr("Сегодня: —"))
         for label in (self.status_label, self.elapsed_label, self.today_label):
             layout.addWidget(label)
 
-        self.toggle_button = QPushButton(BTN_START)
+        self.toggle_button = QPushButton(tr(BTN_START))
         self.toggle_button.clicked.connect(self._on_toggle)
         layout.addWidget(self.toggle_button)
 
         month_row = QHBoxLayout()
-        month_row.addWidget(QLabel("Месяц:"))
+        self.month_label = QLabel(tr("Месяц:"))
+        month_row.addWidget(self.month_label)
         self.month_combo = QComboBox()
         self.month_combo.currentIndexChanged.connect(self._on_month_changed)
         month_row.addWidget(self.month_combo, stretch=1)
-        self.calendar_button = QPushButton("Настройка календаря")
+        self.calendar_button = QPushButton(tr("Настройка календаря"))
         self.calendar_button.clicked.connect(self._open_calendar)
         month_row.addWidget(self.calendar_button)
         layout.addLayout(month_row)
 
         self.journal = QTableWidget(0, 5, self)
         self.journal.setHorizontalHeaderLabels(
-            ["Дата", "Начало", "Окончание", "Длительность", "Комментарий"]
+            [tr("Дата"), tr("Начало"), tr("Окончание"), tr("Длительность"), tr("Комментарий")]
         )
         self.journal.horizontalHeader().setStretchLastSection(True)
         self.journal.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -244,17 +247,17 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.journal, stretch=1)
 
         buttons = QHBoxLayout()
-        self.add_button = QPushButton("Добавить")
+        self.add_button = QPushButton(tr("Добавить"))
         self.add_button.clicked.connect(self._add_interval)
-        self.edit_button = QPushButton("Изменить")
+        self.edit_button = QPushButton(tr("Изменить"))
         self.edit_button.clicked.connect(self._edit_interval)
-        self.delete_button = QPushButton("Удалить")
+        self.delete_button = QPushButton(tr("Удалить"))
         self.delete_button.clicked.connect(self._delete_interval)
-        self.restore_button = QPushButton("Восстановить")
+        self.restore_button = QPushButton(tr("Восстановить"))
         self.restore_button.clicked.connect(self._restore_interval)
-        self.report_button = QPushButton("Сформировать отчёт")
+        self.report_button = QPushButton(tr("Сформировать отчёт"))
         self.report_button.clicked.connect(self._make_report)
-        self.settings_button = QPushButton("Настройки…")
+        self.settings_button = QPushButton(tr("Настройки…"))
         self.settings_button.clicked.connect(self._open_settings)
         for btn in (
             self.add_button, self.edit_button, self.delete_button,
@@ -266,6 +269,7 @@ class MainWindow(QMainWindow):
 
     def _populate_months(self) -> None:
         now = self.clock()
+        selected = self.month_combo.currentData()
         self.month_combo.blockSignals(True)
         self.month_combo.clear()
         for offset in range(MONTH_CHOICES):
@@ -276,8 +280,33 @@ class MainWindow(QMainWindow):
                 year -= 1
             key = f"{year:04d}-{month:02d}"
             self.month_combo.addItem(month_label(year, month), key)
+        index = max(0, self.month_combo.findData(selected))
+        self.month_combo.setCurrentIndex(index)
         self.month_combo.blockSignals(False)
-        self.month_combo.setCurrentIndex(0)
+
+    def _retranslate_ui(self, _code: str = "") -> None:
+        self.setWindowTitle(tr("Учёт рабочего времени"))
+        self.month_label.setText(tr("Месяц:"))
+        self.calendar_button.setText(tr("Настройка календаря"))
+        self.add_button.setText(tr("Добавить"))
+        self.edit_button.setText(tr("Изменить"))
+        self.delete_button.setText(tr("Удалить"))
+        self.restore_button.setText(tr("Восстановить"))
+        self.report_button.setText(tr("Сформировать отчёт"))
+        self.settings_button.setText(tr("Настройки…"))
+        self.journal.setHorizontalHeaderLabels(
+            [tr("Дата"), tr("Начало"), tr("Окончание"), tr("Длительность"), tr("Комментарий")]
+        )
+        self._populate_months()
+        if self._state:
+            self._render_state()
+            self._render_journal()
+        elif self._backend_error:
+            self._set_backend_down(self._backend_error)
+        else:
+            self.status_label.setText(tr("Статус: подключение к backend…"))
+            self.elapsed_label.setText(tr("Текущий интервал: —"))
+            self.today_label.setText(tr("Сегодня: —"))
 
     def month_key(self) -> str:
         return str(self.month_combo.currentData() or "")
@@ -324,11 +353,14 @@ class MainWindow(QMainWindow):
         self._set_backend_down(str(getattr(exc, "message", exc)))
 
     def _set_backend_down(self, message: str) -> None:
+        self._backend_error = message
         self.toggle_button.setEnabled(False)
-        self.toggle_button.setText(BTN_START)
-        self.status_label.setText(f"Статус: Backend недоступен ({message}); повторная попытка…")
-        self.elapsed_label.setText("Текущий интервал: —")
-        self.today_label.setText("Сегодня: данные недоступны")
+        self.toggle_button.setText(tr(BTN_START))
+        self.status_label.setText(
+            tr("Статус: Backend недоступен ({message}); повторная попытка…", message=message)
+        )
+        self.elapsed_label.setText(tr("Текущий интервал: —"))
+        self.today_label.setText(tr("Сегодня: данные недоступны"))
         self._active_start = None
         self._set_actions_enabled(False)
         self._tray.set_state(active=False, backend_available=False, enabled=False)
@@ -350,16 +382,16 @@ class MainWindow(QMainWindow):
         self._active_start = start
         if start:
             self.toggle_button.setEnabled(not self._toggle_in_flight)
-            self.toggle_button.setText(BTN_STOP)
+            self.toggle_button.setText(tr(BTN_STOP))
             self.status_label.setText(
-                f"Статус: Работа идёт с {start.strftime('%H:%M')}"
+                tr("Статус: Работа идёт с {time}", time=start.strftime("%H:%M"))
             )
             self._tick_elapsed()
         else:
             self.toggle_button.setEnabled(not self._toggle_in_flight)
-            self.toggle_button.setText(BTN_START)
-            self.status_label.setText("Статус: Работа не идёт")
-            self.elapsed_label.setText("Текущий интервал: —")
+            self.toggle_button.setText(tr(BTN_START))
+            self.status_label.setText(tr("Статус: Работа не идёт"))
+            self.elapsed_label.setText(tr("Текущий интервал: —"))
 
         today = self._state.get("today") or {}
         worked = today.get("worked_seconds", today.get("worked", 0)) or 0
@@ -367,8 +399,11 @@ class MainWindow(QMainWindow):
         overtime = today.get("overtime_seconds", today.get("overtime", 0)) or 0
         shortfall = today.get("shortfall_seconds", today.get("shortfall", 0)) or 0
         self.today_label.setText(
-            f"Сегодня отработано: {fmt_hm(worked)}; норма {fmt_hm(norm)}; "
-            f"переработка {fmt_hm(overtime)}; недоработка {fmt_hm(shortfall)}"
+            tr(
+                "Сегодня отработано: {worked}; норма {norm}; переработка {overtime}; недоработка {shortfall}",
+                worked=fmt_hm(worked), norm=fmt_hm(norm),
+                overtime=fmt_hm(overtime), shortfall=fmt_hm(shortfall),
+            )
         )
         self._tray.set_state(
             active=bool(active),
@@ -381,7 +416,7 @@ class MainWindow(QMainWindow):
         if not self._active_start:
             return
         elapsed = (self.clock() - self._active_start).total_seconds()
-        self.elapsed_label.setText(f"Текущий интервал: {fmt_hms(elapsed)}")
+        self.elapsed_label.setText(tr("Текущий интервал: {time}", time=fmt_hms(elapsed)))
 
     # ------------------------------------------------------------ journal
 
@@ -400,11 +435,11 @@ class MainWindow(QMainWindow):
         self.journal.insertRow(row)
 
         if start and end and start.date() != end.date():
-            date_text = f"{start.strftime('%d.%m.%Y')} — {end.strftime('%d.%m.%Y')}"
-            start_text = start.strftime("%d.%m.%Y %H:%M")
-            end_text = end.strftime("%d.%m.%Y %H:%M")
+            date_text = f"{format_date(start)} — {format_date(end)}"
+            start_text = f"{format_date(start)} {start.strftime('%H:%M')}"
+            end_text = f"{format_date(end)} {end.strftime('%H:%M')}"
         elif start:
-            date_text = start.strftime("%d.%m.%Y")
+            date_text = format_date(start)
             start_text = start.strftime("%H:%M")
             end_text = end.strftime("%H:%M") if end else "—"
         else:
@@ -412,9 +447,9 @@ class MainWindow(QMainWindow):
 
         duration = interval.get("duration_seconds")
         if deleted:
-            duration_text = "удалена"
+            duration_text = tr("удалена")
         elif active:
-            duration_text = "активен"
+            duration_text = tr("активен")
         elif duration is not None:
             duration_text = format_minutes(int(duration) // 60)
         else:
@@ -538,8 +573,8 @@ class MainWindow(QMainWindow):
             return
         confirm = QMessageBox.question(
             self,
-            "Удаление записи",
-            "Удалить выбранную запись? Запись можно будет восстановить.",
+            tr("Удаление записи"),
+            tr("Удалить выбранную запись? Запись можно будет восстановить."),
             QMessageBox.Yes | QMessageBox.No,
         )
         if confirm != QMessageBox.Yes:
@@ -568,7 +603,7 @@ class MainWindow(QMainWindow):
             message = getattr(exc, "message", None) or str(exc)
             code = getattr(exc, "code", "")
             QMessageBox.critical(
-                self, action, f"{message}" + (f" (код {code})" if code else "")
+                self, tr(action), f"{message}" + (tr("(код {code})", code=code) if code else "")
             )
 
         return handler
@@ -628,10 +663,12 @@ class MainWindow(QMainWindow):
         markdown = str(result.get("markdown") or result.get("content") or "")
         path = result.get("file_path") or result.get("path")
         dialog = QDialog(self)
-        dialog.setWindowTitle("Отчёт за месяц")
+        dialog.setWindowTitle(tr("Отчёт за месяц"))
         dialog.resize(640, 520)
         layout = QVBoxLayout(dialog)
-        path_label = QLabel(f"Файл сохранён: {path}" if path else "Файл не сохранялся")
+        path_label = QLabel(
+            tr("Файл сохранён: {path}", path=path) if path else tr("Файл не сохранялся")
+        )
         path_label.setWordWrap(True)
         layout.addWidget(path_label)
         text = QPlainTextEdit()
@@ -639,7 +676,7 @@ class MainWindow(QMainWindow):
         text.setReadOnly(True)
         layout.addWidget(text)
         buttons = QDialogButtonBox(QDialogButtonBox.Close, parent=dialog)
-        buttons.button(QDialogButtonBox.Close).setText("Закрыть")
+        buttons.button(QDialogButtonBox.Close).setText(tr("Закрыть"))
         buttons.rejected.connect(dialog.reject)
         buttons.clicked.connect(dialog.accept)
         layout.addWidget(buttons)

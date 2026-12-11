@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
 
 from time_tracker.domain.models import INTERVAL_COMMENT_MAX_LENGTH
 
+from .i18n import configure_date_widget, format_date, language_manager, tr
+
 MOSCOW_OFFSET = timedelta(hours=3)
 ISO_MOSCOW = "%Y-%m-%dT%H:%M:%S+03:00"
 
@@ -76,7 +78,7 @@ class IntervalDialog(QDialog):
         self.version = version
         self.is_edit = interval_id is not None
         self.setWindowTitle(
-            "Изменить запись" if self.is_edit else "Добавить запись"
+            tr("Изменить запись") if self.is_edit else tr("Добавить запись")
         )
         self.setMinimumWidth(360)
 
@@ -95,57 +97,79 @@ class IntervalDialog(QDialog):
                     end = end_dt if end_dt > start else start + timedelta(hours=1)
 
         layout = QVBoxLayout(self)
-        note = QLabel(
-            "Время московское, сохраняется со смещением +03:00."
+        self.note = QLabel(
+            tr("Время московское, сохраняется со смещением +03:00.")
             if not self.is_edit
-            else "Время московское (+03:00); изменение проверяется backend."
+            else tr("Время московское (+03:00); изменение проверяется backend.")
         )
-        note.setWordWrap(True)
-        layout.addWidget(note)
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
 
         grid = QGridLayout()
-        grid.addWidget(QLabel("Начало:"), 0, 0)
+        self.start_label = QLabel(tr("Начало:"))
+        grid.addWidget(self.start_label, 0, 0)
         self.start_date = QDateEdit(self._qdate(start))
         self.start_date.setCalendarPopup(True)
-        self.start_date.setDisplayFormat("dd.MM.yyyy")
+        configure_date_widget(self.start_date)
         self.start_time = QTimeEdit(self._qtime(start))
         self.start_time.setDisplayFormat("HH:mm:ss")
         grid.addWidget(self.start_date, 0, 1)
         grid.addWidget(self.start_time, 0, 2)
 
-        grid.addWidget(QLabel("Окончание:"), 1, 0)
+        self.end_label = QLabel(tr("Окончание:"))
+        grid.addWidget(self.end_label, 1, 0)
         self.end_date = QDateEdit(self._qdate(end))
         self.end_date.setCalendarPopup(True)
-        self.end_date.setDisplayFormat("dd.MM.yyyy")
+        configure_date_widget(self.end_date)
         self.end_time = QTimeEdit(self._qtime(end))
         self.end_time.setDisplayFormat("HH:mm:ss")
         grid.addWidget(self.end_date, 1, 1)
         grid.addWidget(self.end_time, 1, 2)
 
-        self.closed_check = QCheckBox("Закрыть интервал (окончание обязательно)")
+        self.closed_check = QCheckBox(tr("Закрыть интервал (окончание обязательно)"))
         self.closed_check.setChecked(end_at is not None)
         # Создание через POST /intervals допустимо только для закрытого интервала.
         self.closed_check.setEnabled(False)
 
-        grid.addWidget(QLabel("Комментарий (необязательно):"), 2, 0)
+        self.comment_label = QLabel(tr("Комментарий (необязательно):"))
+        grid.addWidget(self.comment_label, 2, 0)
         self.comment = QLineEdit(comment or "")
-        self.comment.setPlaceholderText("Например, задача или результат работы")
+        self.comment.setPlaceholderText(tr("Например, задача или результат работы"))
         self.comment.setMaxLength(INTERVAL_COMMENT_MAX_LENGTH)
         self.comment.setClearButtonEnabled(True)
         grid.addWidget(self.comment, 2, 1, 1, 2)
 
-        grid.addWidget(QLabel("Часовой пояс: UTC+03:00 (Europe/Moscow)"), 3, 0, 1, 3)
+        self.timezone_label = QLabel(tr("Часовой пояс: UTC+03:00 (Europe/Moscow)"))
+        grid.addWidget(self.timezone_label, 3, 0, 1, 3)
         layout.addLayout(grid)
         layout.addWidget(self.closed_check)
 
-        buttons = QDialogButtonBox(
+        self.buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, parent=self
         )
-        buttons.button(QDialogButtonBox.Ok).setText("Сохранить")
-        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self.buttons.button(QDialogButtonBox.Ok).setText(tr("Сохранить"))
+        self.buttons.button(QDialogButtonBox.Cancel).setText(tr("Отмена"))
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+        language_manager().language_changed.connect(self._retranslate_ui)
+
+    def _retranslate_ui(self, _code: str = "") -> None:
+        self.setWindowTitle(tr("Изменить запись") if self.is_edit else tr("Добавить запись"))
+        self.note.setText(
+            tr("Время московское (+03:00); изменение проверяется backend.")
+            if self.is_edit else tr("Время московское, сохраняется со смещением +03:00.")
+        )
+        self.start_label.setText(tr("Начало:"))
+        self.end_label.setText(tr("Окончание:"))
+        self.comment_label.setText(tr("Комментарий (необязательно):"))
+        self.closed_check.setText(tr("Закрыть интервал (окончание обязательно)"))
+        self.comment.setPlaceholderText(tr("Например, задача или результат работы"))
+        self.timezone_label.setText(tr("Часовой пояс: UTC+03:00 (Europe/Moscow)"))
+        configure_date_widget(self.start_date)
+        configure_date_widget(self.end_date)
+        self.buttons.button(QDialogButtonBox.Ok).setText(tr("Сохранить"))
+        self.buttons.button(QDialogButtonBox.Cancel).setText(tr("Отмена"))
 
     # ------------------------------------------------------------- helpers
 
@@ -184,12 +208,15 @@ class IntervalDialog(QDialog):
         """Текст ошибки локальной проверки или None."""
         end = self.end_value()
         if end is None:
-            return "Создание возможно только для закрытого интервала."
+            return tr("Создание возможно только для закрытого интервала.")
         if end <= self.start_value():
-            return "Окончание должно быть позже начала."
+            return tr("Окончание должно быть позже начала.")
         comment = self.comment_value()
         if comment is not None and len(comment) > INTERVAL_COMMENT_MAX_LENGTH:
-            return f"Комментарий не должен превышать {INTERVAL_COMMENT_MAX_LENGTH} символов."
+            return tr(
+                "Комментарий не должен превышать {count} символов.",
+                count=INTERVAL_COMMENT_MAX_LENGTH,
+            )
         return None
 
     # ------------------------------------------------------------- accept
@@ -199,12 +226,12 @@ class IntervalDialog(QDialog):
         if error:
             from PySide6.QtWidgets import QMessageBox
 
-            QMessageBox.warning(self, "Проверка данных", error)
+            QMessageBox.warning(self, tr("Проверка данных"), error)
             return
         super().accept()
 
     def date_label(self, value: datetime) -> str:
-        return value.strftime("%d.%m.%Y")
+        return format_date(value)
 
     def default_date(self) -> date:
         return self.start_value().date()

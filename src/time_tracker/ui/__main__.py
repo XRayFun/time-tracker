@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from time_tracker.ui.api_client import DEFAULT_BASE_URL, ApiClient
 from time_tracker.ui.backend_process import BackendProcess
+from time_tracker.ui.i18n import install_standard_texts, load_saved_language, tr
 from time_tracker.ui.icons import load_app_icon, set_windows_app_id
 from time_tracker.ui.main_window import MainWindow
 
@@ -28,12 +29,14 @@ def start_minimized_from_settings(settings: Any) -> bool:
 
 def main() -> int:
     set_windows_app_id()
+    load_saved_language()
     app = QApplication(sys.argv)
     app.setApplicationName("Time Tracker")
-    app.setApplicationDisplayName("Учёт рабочего времени")
+    app.setApplicationDisplayName(tr("Учёт рабочего времени"))
     app.setOrganizationName("XRayFun")
     app.setWindowIcon(load_app_icon())
     app.setQuitOnLastWindowClosed(False)
+    install_standard_texts(app)
 
     backend = BackendProcess(DEFAULT_BASE_URL)
     if not backend.ensure_running():
@@ -41,8 +44,8 @@ def main() -> int:
 
         QMessageBox.critical(
             None,
-            "Учёт рабочего времени",
-            "Не удалось запустить backend. Проверьте журналы в data/logs.",
+            tr("Учёт рабочего времени"),
+            tr("Не удалось запустить backend. Проверьте журналы в data/logs."),
         )
         return 1
     client = ApiClient(DEFAULT_BASE_URL)

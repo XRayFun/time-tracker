@@ -8,10 +8,20 @@
 
 from __future__ import annotations
 
-from datetime import date
-
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtGui import QTextCharFormat, QTextCursor
+from .i18n import (
+    configure_date_widget,
+    current_language,
+    format_minutes as localized_minutes,
+    human_date,
+    language_manager,
+    month_label as localized_month_label,
+    qt_locale,
+    translate_label,
+    tr,
+)
+
 from PySide6.QtWidgets import (
     QCalendarWidget,
     QComboBox,
@@ -39,24 +49,13 @@ KIND_LABELS = {
     WORKDAY: "Рабочий день",
     DAY_OFF: "Выходной",
 }
-SOURCE_LABELS = {"TEMPLATE": "шаблон", "OVERRIDE": "исключение"}
-
-MONTH_NAMES = [
-    "январь", "февраль", "март", "апрель", "май", "июнь",
-    "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь",
-]
-
-WEEKDAY_SHORT = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
-
 
 def month_label(year: int, month: int) -> str:
-    return f"{MONTH_NAMES[month - 1].capitalize()} {year}"
+    return localized_month_label(year, month)
 
 
 def format_minutes(minutes: int) -> str:
-    if minutes <= 0:
-        return "0 ч 00 мин"
-    return f"{minutes // 60} ч {minutes % 60:02d} мин"
+    return localized_minutes(minutes)
 
 
 def iso_date(qdate: QDate) -> str:
@@ -67,15 +66,13 @@ def rule_description(day: dict) -> str:
     """Читаемое описание правила даты из ответа /calendar/days."""
     kind = str(day.get("kind") or "")
     source = str(day.get("source") or "")
-    kind_text = KIND_LABELS.get(kind, kind or "—")
+    kind_text = translate_label(KIND_LABELS, kind)
+    norm = format_minutes(int(day.get("norm_minutes") or 0))
     if source == "TEMPLATE" or not source:
-        return f"{kind_text} (шаблон), норма {format_minutes(int(day.get('norm_minutes') or 0))}"
+        return tr("{kind} (шаблон), норма {norm}", kind=kind_text, norm=norm)
     comment = str(day.get("comment") or "").strip()
-    suffix = f"; комментарий: {comment}" if comment else ""
-    return (
-        f"{kind_text} по исключению, норма "
-        f"{format_minutes(int(day.get('norm_minutes') or 0))}{suffix}"
-    )
+    suffix = "; " + tr("комментарий: {comment}", comment=comment) if comment else ""
+    return tr("{kind} по исключению, норма {norm}", kind=kind_text, norm=norm) + suffix
 
 
 class CalendarDialog(QDialog):
@@ -88,12 +85,13 @@ class CalendarDialog(QDialog):
         self.month = month
         self.days: dict[str, dict] = {}
 
-        self.setWindowTitle(f"Настройка календаря — {month_label(year, month)}")
+        self.setWindowTitle(tr("Настройка календаря — {month}", month=month_label(year, month)))
         self.setMinimumSize(680, 560)
 
         layout = QVBoxLayout(self)
 
         self.calendar = QCalendarWidget()
+        self.calendar.setLocale(qt_locale())
         self.calendar.setGridVisible(True)
         self.calendar.setVerticalHeaderFormat(QCalendarWidget.ISOWeekNumbers)
         self.calendar.setCurrentPage(year, month)
@@ -108,57 +106,63 @@ class CalendarDialog(QDialog):
         self.rule_label.setWordWrap(True)
         layout.addWidget(self.rule_label)
 
-        editor = QGroupBox("Правило выбранной даты")
+        editor = QGroupBox(tr("Правило выбранной даты"))
+        self.editor = editor
         form = QFormLayout(editor)
+        self.kind_label = QLabel(tr("Тип:"))
         self.kind_combo = QComboBox()
-        self.kind_combo.addItem("Шаблон недели (без исключения)", "TEMPLATE")
-        self.kind_combo.addItem("Выходной (норма 0)", DAY_OFF)
-        self.kind_combo.addItem("Рабочий день", WORKDAY)
-        form.addRow("Тип:", self.kind_combo)
+        self.kind_combo.addItem(tr("Шаблон недели (без исключения)"), "TEMPLATE")
+        self.kind_combo.addItem(tr("Выходной (норма 0)"), DAY_OFF)
+        self.kind_combo.addItem(tr("Рабочий день"), WORKDAY)
+        form.addRow(self.kind_label, self.kind_combo)
 
         presets = QHBoxLayout()
         self.norm_spin = QSpinBox()
         self.norm_spin.setRange(1, 1440)
         self.norm_spin.setValue(480)
-        self.norm_spin.setSuffix(" мин")
-        self.btn_480 = QPushButton("480 (8 ч)")
-        self.btn_405 = QPushButton("405 (6 ч 45 мин)")
+        self.norm_spin.setSuffix(" " + tr("мин"))
+        self.btn_480 = QPushButton(tr("480 (8 ч)"))
+        self.btn_405 = QPushButton(tr("405 (6 ч 45 мин)"))
         for btn in (self.btn_480, self.btn_405):
             presets.addWidget(btn)
         presets.addWidget(self.norm_spin)
         self.btn_480.clicked.connect(lambda: self.norm_spin.setValue(480))
         self.btn_405.clicked.connect(lambda: self.norm_spin.setValue(405))
-        form.addRow("Норма:", presets)
+        self.norm_label = QLabel(tr("Норма:"))
+        form.addRow(self.norm_label, presets)
 
         self.comment_edit = QLineEdit()
-        self.comment_edit.setPlaceholderText("Пояснение (необязательно)")
-        form.addRow("Комментарий:", self.comment_edit)
+        self.comment_edit.setPlaceholderText(tr("Пояснение (необязательно)"))
+        self.comment_label = QLabel(tr("Комментарий:"))
+        form.addRow(self.comment_label, self.comment_edit)
         layout.addWidget(editor)
 
-        transfer_box = QGroupBox("Перенести рабочий день")
+        transfer_box = QGroupBox(tr("Перенести рабочий день"))
+        self.transfer_box = transfer_box
         transfer_layout = QHBoxLayout(transfer_box)
         self.transfer_source = QDateEdit(QDate(year, month, 1))
         self.transfer_target = QDateEdit(QDate(year, month, 1))
         for edit in (self.transfer_source, self.transfer_target):
             edit.setCalendarPopup(True)
-            edit.setDisplayFormat("dd.MM.yyyy")
+            configure_date_widget(edit)
             transfer_layout.addWidget(edit)
-        self.btn_transfer = QPushButton("Перенести")
+        self.btn_transfer = QPushButton(tr("Перенести"))
         self.btn_transfer.setToolTip(
-            "Исходной дате — выходной, целевой — рабочий день с нормой исходной"
+            tr("Исходной дате — выходной, целевой — рабочий день с нормой исходной")
         )
         transfer_layout.addWidget(self.btn_transfer)
         self.btn_transfer.clicked.connect(self._transfer)
         layout.addWidget(transfer_box)
 
-        self.btn_import_production = QPushButton("Импорт производственного календаря на год…")
+        self.btn_import_production = QPushButton(tr("Импорт производственного календаря на год…"))
         self.btn_import_production.setToolTip(
-            "Загрузить год с Consultant.ru или из PDF/HTML; предпросмотр перед изменениями"
+            tr("Загрузить год с Consultant.ru или из PDF/HTML; предпросмотр перед изменениями")
         )
         self.btn_import_production.clicked.connect(self._open_production_import)
         layout.addWidget(self.btn_import_production)
 
-        overrides_group = QGroupBox("Исключения месяца")
+        overrides_group = QGroupBox(tr("Исключения месяца"))
+        self.overrides_group = overrides_group
         overrides_layout = QVBoxLayout(overrides_group)
         self.overrides_list = QListWidget()
         overrides_layout.addWidget(self.overrides_list)
@@ -168,15 +172,56 @@ class CalendarDialog(QDialog):
             QDialogButtonBox.Save | QDialogButtonBox.Reset | QDialogButtonBox.Close,
             parent=self,
         )
-        buttons.button(QDialogButtonBox.Save).setText("Применить")
-        buttons.button(QDialogButtonBox.Reset).setText("Сбросить исключение")
-        buttons.button(QDialogButtonBox.Close).setText("Закрыть")
+        buttons.button(QDialogButtonBox.Save).setText(tr("Применить"))
+        buttons.button(QDialogButtonBox.Reset).setText(tr("Сбросить исключение"))
+        buttons.button(QDialogButtonBox.Close).setText(tr("Закрыть"))
         buttons.accepted.connect(self._apply_rule)
         buttons.button(QDialogButtonBox.Reset).clicked.connect(self._reset_rule)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self.buttons = buttons
 
+        self._update_import_visibility()
+        language_manager().language_changed.connect(self._retranslate_ui)
         self.reload()
+
+    def _update_import_visibility(self) -> None:
+        self.btn_import_production.setVisible(current_language() == "ru")
+
+    def _retranslate_ui(self, _code: str = "") -> None:
+        self.setWindowTitle(tr("Настройка календаря — {month}", month=month_label(self.year, self.month)))
+        self.calendar.setLocale(qt_locale())
+        self.editor.setTitle(tr("Правило выбранной даты"))
+        self.kind_label.setText(tr("Тип:"))
+        for index, key in enumerate(("Шаблон недели (без исключения)", "Выходной (норма 0)", "Рабочий день")):
+            self.kind_combo.setItemText(index, tr(key))
+        self.norm_label.setText(tr("Норма:"))
+        self.norm_spin.setSuffix(" " + tr("мин"))
+        self.btn_480.setText(tr("480 (8 ч)"))
+        self.btn_405.setText(tr("405 (6 ч 45 мин)"))
+        self.comment_label.setText(tr("Комментарий:"))
+        self.comment_edit.setPlaceholderText(tr("Пояснение (необязательно)"))
+        self.transfer_box.setTitle(tr("Перенести рабочий день"))
+        configure_date_widget(self.transfer_source)
+        configure_date_widget(self.transfer_target)
+        self.btn_transfer.setText(tr("Перенести"))
+        self.btn_transfer.setToolTip(
+            tr("Исходной дате — выходной, целевой — рабочий день с нормой исходной")
+        )
+        self.btn_import_production.setText(tr("Импорт производственного календаря на год…"))
+        self.btn_import_production.setToolTip(
+            tr("Загрузить год с Consultant.ru или из PDF/HTML; предпросмотр перед изменениями")
+        )
+        self._update_import_visibility()
+        self.overrides_group.setTitle(tr("Исключения месяца"))
+        self.buttons.button(QDialogButtonBox.Save).setText(tr("Применить"))
+        self.buttons.button(QDialogButtonBox.Reset).setText(tr("Сбросить исключение"))
+        self.buttons.button(QDialogButtonBox.Close).setText(tr("Закрыть"))
+        comment_draft = self.comment_edit.text()
+        self._decorate()
+        self._fill_overrides()
+        self._on_selection()
+        self.comment_edit.setText(comment_draft)
 
     # --------------------------------------------------------------- data
 
@@ -222,13 +267,13 @@ class CalendarDialog(QDialog):
 
     @staticmethod
     def _human_date(iso: str) -> str:
-        y, m, d = (int(part) for part in iso.split("-"))
-        weekday = WEEKDAY_SHORT[date(y, m, d).weekday()]
-        return f"{d:02d}.{m:02d}.{y} ({weekday})"
+        return human_date(iso)
 
     # ------------------------------------------------------------ actions
 
     def _open_production_import(self) -> None:
+        if current_language() != "ru":
+            return
         from .production_calendar_dialog import (
             ProductionCalendarImportDialog,
             default_import_year,
@@ -244,7 +289,7 @@ class CalendarDialog(QDialog):
     def _on_current_page_changed(self, year: int, month: int) -> None:
         """Переключение месяца или года должно загрузить именно видимые даты."""
         self.year, self.month = year, month
-        self.setWindowTitle(f"Настройка календаря — {month_label(year, month)}")
+        self.setWindowTitle(tr("Настройка календаря — {month}", month=month_label(year, month)))
         self.transfer_source.setDate(QDate(year, month, 1))
         self.transfer_target.setDate(QDate(year, month, 1))
         self.reload()
@@ -253,7 +298,9 @@ class CalendarDialog(QDialog):
         key = self.selected_iso()
         day = self.days.get(key)
         if day:
-            self.rule_label.setText(f"Правило {self._human_date(key)}: {rule_description(day)}")
+            self.rule_label.setText(
+                tr("Правило {date}: {description}", date=self._human_date(key), description=rule_description(day))
+            )
             source = str(day.get("source") or "TEMPLATE")
             kind = str(day.get("kind") or "")
             index = self.kind_combo.findData(source == "OVERRIDE" and kind or "TEMPLATE")
@@ -264,8 +311,10 @@ class CalendarDialog(QDialog):
             day = self.client.calendar_day(key)
             norm = int(day.get("norm_minutes") or 0)
             self.rule_label.setText(
-                f"Правило {self._human_date(key)}: стандартный график недели "
-                f"(без исключения), норма {format_minutes(norm)}."
+                tr(
+                    "Правило {date}: стандартный график недели (без исключения), норма {norm}.",
+                    date=self._human_date(key), norm=format_minutes(norm),
+                )
             )
             self.kind_combo.setCurrentIndex(0)
 
@@ -280,14 +329,14 @@ class CalendarDialog(QDialog):
         if kind == DAY_OFF:
             norm = 0
         elif norm <= 0:
-            QMessageBox.warning(self, "Проверка данных", "Норма рабочего дня должна быть больше 0.")
+            QMessageBox.warning(self, tr("Проверка данных"), tr("Норма рабочего дня должна быть больше 0."))
             return
         try:
             self.client.put_calendar_day(
                 key, kind, norm, self.comment_edit.text().strip() or None
             )
         except Exception as exc:  # noqa: BLE001 - показываем ошибку пользователю
-            QMessageBox.critical(self, "Ошибка API", str(getattr(exc, "message", exc)))
+            QMessageBox.critical(self, tr("Ошибка API"), str(getattr(exc, "message", exc)))
             return
         self.reload()
 
@@ -295,12 +344,12 @@ class CalendarDialog(QDialog):
         """DELETE /calendar/days/{date} — вернуть дату к шаблону."""
         key = self.selected_iso()
         if key not in self.days or str(self.days[key].get("source") or "") != "OVERRIDE":
-            QMessageBox.information(self, "Сброс исключения", "Для этой даты нет исключения.")
+            QMessageBox.information(self, tr("Сброс исключения"), tr("Для этой даты нет исключения."))
             return
         try:
             self.client.delete_calendar_day(key)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "Ошибка API", str(getattr(exc, "message", exc)))
+            QMessageBox.critical(self, tr("Ошибка API"), str(getattr(exc, "message", exc)))
             return
         self.reload()
 
@@ -310,12 +359,12 @@ class CalendarDialog(QDialog):
         source = iso_date(self.transfer_source.date())
         target = iso_date(self.transfer_target.date())
         if source == target:
-            QMessageBox.warning(self, "Перенос дня", "Даты должны различаться.")
+            QMessageBox.warning(self, tr("Перенос дня"), tr("Даты должны различаться."))
             return
         comment = self.comment_edit.text().strip() or None
         try:
             self.client.transfer_workday(source, target, comment)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "Ошибка API", str(getattr(exc, "message", exc)))
+            QMessageBox.critical(self, tr("Ошибка API"), str(getattr(exc, "message", exc)))
             return
         self.reload()

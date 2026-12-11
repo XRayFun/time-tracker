@@ -1,7 +1,7 @@
 """HTTP-клиент REST API backend'а на stdlib urllib.
 
 GUI обращается только к REST API (никогда к SQLite напрямую).
-Библиотечный слой без Qt — пригоден для юнит-тестов и переиспользования.
+HTTP-слой не владеет виджетами и пригоден для юнит-тестов и CLI.
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+from .i18n import tr
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8765/api/v1"
 TOKEN_ENV = "TIME_TRACKER_API_TOKEN"
@@ -123,11 +125,11 @@ class ApiClient:
             raise self._error_from_response(exc) from exc
         except urllib.error.URLError as exc:
             raise ApiClientError(
-                f"Backend недоступен: {exc.reason}", code="BACKEND_UNAVAILABLE", status=0
+                tr("Backend недоступен: {message}", message=exc.reason), code="BACKEND_UNAVAILABLE", status=0
             ) from exc
         except OSError as exc:
             raise ApiClientError(
-                f"Backend недоступен: {exc}", code="BACKEND_UNAVAILABLE", status=0
+                tr("Backend недоступен: {message}", message=exc), code="BACKEND_UNAVAILABLE", status=0
             ) from exc
         if not raw:
             return None
@@ -135,13 +137,13 @@ class ApiClient:
             return json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ApiClientError(
-                "Некорректный ответ backend", code="BAD_RESPONSE", status=200
+                tr("Некорректный ответ backend"), code="BAD_RESPONSE", status=200
             ) from exc
 
     def _error_from_response(self, exc: urllib.error.HTTPError) -> ApiClientError:
         status = exc.code
         code = "HTTP_ERROR"
-        message = f"Ошибка API (HTTP {status})"
+        message = tr("Ошибка API (HTTP {code})", code=status)
         try:
             body = json.loads(exc.read().decode("utf-8"))
         except Exception:
@@ -152,7 +154,7 @@ class ApiClient:
                 code = str(error.get("code") or code)
                 message = str(error.get("message") or message)
         if status == 401 and code == "HTTP_ERROR":
-            code, message = "UNAUTHORIZED", "Неверный или отсутствующий токен"
+            code, message = "UNAUTHORIZED", tr("Неверный или отсутствующий токен")
         return ApiClientError(message, code=code, status=status)
 
     # --------------------------------------------------------------- health

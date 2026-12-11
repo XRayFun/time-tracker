@@ -32,6 +32,7 @@ from ..application.production_calendar import (
     load_current_year,
 )
 from .calendar_dialog import format_minutes, rule_description
+from .i18n import language_manager, tr
 
 
 class ProductionCalendarImportDialog(QDialog):
@@ -42,51 +43,53 @@ class ProductionCalendarImportDialog(QDialog):
         self.client = client
         self.plan: ImportPlan | None = None
         self.applied_year: int | None = None
-        self.setWindowTitle("Импорт производственного календаря")
+        self.setWindowTitle(tr("Импорт производственного календаря"))
         self.setMinimumSize(850, 620)
 
         layout = QVBoxLayout(self)
         source_row = QHBoxLayout()
-        source_row.addWidget(QLabel("Год:"))
+        self.year_label = QLabel(tr("Год:"))
+        source_row.addWidget(self.year_label)
         self.year_spin = QSpinBox()
         self.year_spin.setRange(2000, 2100)
         self.year_spin.setValue(year)
         source_row.addWidget(self.year_spin)
-        self.btn_site = QPushButton("Предпросмотр с Consultant.ru")
+        self.btn_site = QPushButton(tr("Предпросмотр с Consultant.ru"))
         self.btn_site.clicked.connect(self._preview_site)
         source_row.addWidget(self.btn_site)
-        self.btn_choose = QPushButton("Выбрать PDF / HTML…")
+        self.btn_choose = QPushButton(tr("Выбрать PDF / HTML…"))
         self.btn_choose.clicked.connect(self._choose_file)
         source_row.addWidget(self.btn_choose)
         layout.addLayout(source_row)
 
         file_row = QHBoxLayout()
-        file_row.addWidget(QLabel("Локальный файл:"))
+        self.file_label = QLabel(tr("Локальный файл:"))
+        file_row.addWidget(self.file_label)
         self.file_edit = QLineEdit()
         self.file_edit.setReadOnly(True)
-        self.file_edit.setPlaceholderText("Например, dist/calendar_2027.pdf")
+        self.file_edit.setPlaceholderText(tr("Например, dist/calendar_2027.pdf"))
         file_row.addWidget(self.file_edit, 1)
-        self.btn_file_preview = QPushButton("Предпросмотр файла")
+        self.btn_file_preview = QPushButton(tr("Предпросмотр файла"))
         self.btn_file_preview.clicked.connect(self._preview_file)
         file_row.addWidget(self.btn_file_preview)
         layout.addLayout(file_row)
 
-        explanation = QLabel(
+        self.explanation = QLabel(tr(
             "Источник: пятидневная рабочая неделя КонсультантПлюс. Красные даты PDF и "
             "классы holiday/weekend HTML становятся выходными, «*» сокращает норму "
             "профиля на 60 минут. Загружается только публичная страница; данные "
             "учёта времени на сайт не отправляются. Перед записью показываются все "
             "замены и сбросы существующих исключений."
-        )
-        explanation.setWordWrap(True)
-        layout.addWidget(explanation)
+        ))
+        self.explanation.setWordWrap(True)
+        layout.addWidget(self.explanation)
 
-        self.summary = QLabel("Выберите источник и год, затем выполните предпросмотр.")
+        self.summary = QLabel(tr("Выберите источник и год, затем выполните предпросмотр."))
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
 
         self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Дата", "Текущее правило", "После импорта", "Комментарий"])
+        self._set_headers()
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
@@ -98,14 +101,24 @@ class ProductionCalendarImportDialog(QDialog):
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        self.btn_apply = QPushButton("Применить изменения")
+        self.btn_apply = QPushButton(tr("Применить изменения"))
         self.btn_apply.setEnabled(False)
         self.btn_apply.clicked.connect(self._apply)
         buttons.addWidget(self.btn_apply)
-        self.btn_close = QPushButton("Закрыть")
+        self.btn_close = QPushButton(tr("Закрыть"))
         self.btn_close.clicked.connect(self.reject)
         buttons.addWidget(self.btn_close)
         layout.addLayout(buttons)
+        language_manager().language_changed.connect(self._close_outside_russian)
+
+    def _close_outside_russian(self, code: str) -> None:
+        if code != "ru":
+            self.reject()
+
+    def _set_headers(self) -> None:
+        self.table.setHorizontalHeaderLabels(
+            [tr("Дата"), tr("Текущее правило"), tr("После импорта"), tr("Комментарий")]
+        )
 
     def _clear_preview(self, message: str) -> None:
         self.plan = None
@@ -115,21 +128,21 @@ class ProductionCalendarImportDialog(QDialog):
 
     def _preview_site(self) -> None:
         year = self.year_spin.value()
-        self._clear_preview(f"Загрузка календаря {year} с Consultant.ru…")
+        self._clear_preview(tr("Загрузка календаря {year} с Consultant.ru…", year=year))
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             production = download_consultant_calendar(year)
             self._show_production(production)
         except Exception as exc:  # noqa: BLE001 - текст ошибки показывается пользователю
-            self._clear_preview("Не удалось получить календарь с сайта.")
-            QMessageBox.critical(self, "Импорт с сайта", str(getattr(exc, "message", exc)))
+            self._clear_preview(tr("Не удалось получить календарь с сайта."))
+            QMessageBox.critical(self, tr("Импорт с сайта"), str(getattr(exc, "message", exc)))
         finally:
             QApplication.restoreOverrideCursor()
 
     def _choose_file(self) -> None:
         path, _filter = QFileDialog.getOpenFileName(
             self,
-            "Производственный календарь",
+            tr("Производственный календарь"),
             str(Path.home()),
             "Календари (*.pdf *.html *.htm);;PDF (*.pdf);;HTML (*.html *.htm)",
         )
@@ -142,14 +155,14 @@ class ProductionCalendarImportDialog(QDialog):
         if not path:
             self._choose_file()
             return
-        self._clear_preview(f"Чтение файла {path}…")
+        self._clear_preview(tr("Чтение файла {path}…", path=path))
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             production = load_calendar_file(path, self.year_spin.value())
             self._show_production(production)
         except Exception as exc:  # noqa: BLE001
-            self._clear_preview("Не удалось импортировать локальный файл.")
-            QMessageBox.critical(self, "Импорт из файла", str(getattr(exc, "message", exc)))
+            self._clear_preview(tr("Не удалось импортировать локальный файл."))
+            QMessageBox.critical(self, tr("Импорт из файла"), str(getattr(exc, "message", exc)))
         finally:
             QApplication.restoreOverrideCursor()
 
@@ -161,13 +174,14 @@ class ProductionCalendarImportDialog(QDialog):
         for row, change in enumerate(self.plan.changes):
             current_rule = rule_description(change.previous)
             if change.action == "DELETE":
-                target = f"Шаблон недели, норма {format_minutes(change.norm_minutes)} (сброс исключения)"
-                comment = "Возврат к правилу профиля"
-            else:
-                target = (
-                    f"{'Рабочий день' if change.kind == 'WORKDAY' else 'Выходной'}, "
-                    f"норма {format_minutes(change.norm_minutes)}"
+                target = tr(
+                    "Шаблон недели, норма {norm} (сброс исключения)",
+                    norm=format_minutes(change.norm_minutes),
                 )
+                comment = tr("Возврат к правилу профиля")
+            else:
+                kind = tr("Рабочий день") if change.kind == "WORKDAY" else tr("Выходной")
+                target = tr("{kind} по исключению, норма {norm}", kind=kind, norm=format_minutes(change.norm_minutes))
                 comment = change.comment or ""
             values = (change.day.strftime("%d.%m.%Y"), current_rule, target, comment)
             for column, value in enumerate(values):
@@ -175,17 +189,20 @@ class ProductionCalendarImportDialog(QDialog):
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                 self.table.setItem(row, column, item)
         calendar = self.plan.calendar
-        source = calendar.source
-        self.summary.setText(
-            f"{calendar.year}: {calendar.workdays} рабочих, {calendar.days_off} выходных, "
-            f"{calendar.shortened_days} сокращённых. Источник: {source}\n"
-            f"Изменить исключения: {self.plan.put_count}; сбросить к шаблону: "
-            f"{self.plan.delete_count}; уже соответствует: {self.plan.unchanged}."
+        counts = tr(
+            "{year}: {workdays} рабочих, {days_off} выходных, {shortened} сокращённых. Источник: {source}",
+            year=calendar.year, workdays=calendar.workdays, days_off=calendar.days_off,
+            shortened=calendar.shortened_days, source=calendar.source,
         )
+        changes = tr(
+            "Изменить исключения: {put}; сбросить к шаблону: {delete}; уже соответствует: {unchanged}",
+            put=self.plan.put_count, delete=self.plan.delete_count, unchanged=self.plan.unchanged,
+        )
+        self.summary.setText(counts + "\n" + changes)
         self.btn_apply.setEnabled(bool(self.plan.changes))
         self.btn_apply.setText(
-            f"Применить {len(self.plan.changes)} изменений"
-            if self.plan.changes else "Изменения не требуются"
+            tr("Применить {count} изменений", count=len(self.plan.changes))
+            if self.plan.changes else tr("Изменения не требуются")
         )
 
     def _apply(self) -> None:
@@ -194,11 +211,13 @@ class ProductionCalendarImportDialog(QDialog):
         total = len(self.plan.changes)
         answer = QMessageBox.question(
             self,
-            "Подтверждение импорта",
-            f"Обновить календарь {self.plan.calendar.year}?\n\n"
-            f"Создать или заменить исключения: {self.plan.put_count}.\n"
-            f"Сбросить существующие исключения к шаблону: {self.plan.delete_count}.\n"
-            "Конфликтующие ручные правила на этих датах будут заменены.",
+            tr("Подтверждение импорта"),
+            tr(
+                "Обновить календарь {year}?\n\nСоздать или заменить исключения: {put}.\n"
+                "Сбросить существующие исключения к шаблону: {delete}.\n"
+                "Конфликтующие ручные правила на этих датах будут заменены.",
+                year=self.plan.calendar.year, put=self.plan.put_count, delete=self.plan.delete_count,
+            ),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -213,7 +232,7 @@ class ProductionCalendarImportDialog(QDialog):
         def progress(count: int) -> None:
             nonlocal applied
             applied = count
-            self.summary.setText(f"Применено {count} из {total} изменений…")
+            self.summary.setText(tr("Применено {applied} из {total} изменений…", applied=count, total=total))
             QApplication.processEvents()
 
         try:
@@ -221,17 +240,20 @@ class ProductionCalendarImportDialog(QDialog):
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(
                 self,
-                "Импорт не завершён",
-                f"Применено {applied} из {total} изменений: {getattr(exc, 'message', exc)}\n"
-                "После устранения ошибки повторите предпросмотр: уже совпадающие даты "
-                "будут пропущены, остальные можно применить повторно.",
+                tr("Импорт не завершён"),
+                tr(
+                    "Применено {applied} из {total} изменений: {message}\n"
+                    "После устранения ошибки повторите предпросмотр: уже совпадающие даты "
+                    "будут пропущены, остальные можно применить повторно.",
+                    applied=applied, total=total, message=getattr(exc, "message", exc),
+                ),
             )
             self.btn_apply.setEnabled(True)
             self.btn_site.setEnabled(True)
             self.btn_file_preview.setEnabled(True)
             self.btn_choose.setEnabled(True)
             return
-        self.summary.setText(f"Импорт завершён: {applied} изменений.")
+        self.summary.setText(tr("Импорт завершён: {count} изменений.", count=applied))
         self.applied_year = self.plan.calendar.year
         self.accept()
 
