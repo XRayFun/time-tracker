@@ -3,6 +3,7 @@
 Месячный календарь (QCalendarWidget) со списком правил; текстовые подписи
 особых дат вместо цветовой маркировки. Сценарии: шаблон, выходной,
 рабочий день 480/405/произвольная норма, сброс исключения, перенос дня.
+Также доступен предпросматриваемый импорт производственного календаря на год.
 """
 
 from __future__ import annotations
@@ -98,6 +99,7 @@ class CalendarDialog(QDialog):
         self.calendar.setCurrentPage(year, month)
         self.calendar.setNavigationBarVisible(True)
         self.calendar.selectionChanged.connect(self._on_selection)
+        self.calendar.currentPageChanged.connect(self._on_current_page_changed)
         self._special_format = QTextCharFormat()
         self._special_format.setFontUnderline(True)
         layout.addWidget(self.calendar)
@@ -148,6 +150,13 @@ class CalendarDialog(QDialog):
         transfer_layout.addWidget(self.btn_transfer)
         self.btn_transfer.clicked.connect(self._transfer)
         layout.addWidget(transfer_box)
+
+        self.btn_import_production = QPushButton("Импорт производственного календаря на год…")
+        self.btn_import_production.setToolTip(
+            "Загрузить год с Consultant.ru или из PDF/HTML; предпросмотр перед изменениями"
+        )
+        self.btn_import_production.clicked.connect(self._open_production_import)
+        layout.addWidget(self.btn_import_production)
 
         overrides_group = QGroupBox("Исключения месяца")
         overrides_layout = QVBoxLayout(overrides_group)
@@ -218,6 +227,27 @@ class CalendarDialog(QDialog):
         return f"{d:02d}.{m:02d}.{y} ({weekday})"
 
     # ------------------------------------------------------------ actions
+
+    def _open_production_import(self) -> None:
+        from .production_calendar_dialog import (
+            ProductionCalendarImportDialog,
+            default_import_year,
+        )
+
+        dialog = ProductionCalendarImportDialog(self.client, default_import_year(self.year), self)
+        if dialog.exec() == QDialog.Accepted:
+            if dialog.applied_year is not None and dialog.applied_year != self.year:
+                self.calendar.setCurrentPage(dialog.applied_year, self.month)
+            else:
+                self.reload()
+
+    def _on_current_page_changed(self, year: int, month: int) -> None:
+        """Переключение месяца или года должно загрузить именно видимые даты."""
+        self.year, self.month = year, month
+        self.setWindowTitle(f"Настройка календаря — {month_label(year, month)}")
+        self.transfer_source.setDate(QDate(year, month, 1))
+        self.transfer_target.setDate(QDate(year, month, 1))
+        self.reload()
 
     def _on_selection(self) -> None:
         key = self.selected_iso()

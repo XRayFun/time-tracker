@@ -567,8 +567,9 @@ class TestAC17TimezoneIndependence:
 class TestAC18Backups:
     def test_one_backup_per_moscow_day_and_rotation_keeps_last_seven(self, tmp_path):
         db_path = tmp_path / "data" / "time-tracker.db"
-        SQLiteRepository(db_path, now=FrozenClock(_dt("2026-12-03T10:00:00+03:00")).now).initialize()
-        manager = BackupManager(db_path, tmp_path / "data" / "backups")
+        initial_clock = FrozenClock(_dt("2026-12-03T10:00:00+03:00"))
+        SQLiteRepository(db_path, now=initial_clock.now).initialize()
+        manager = BackupManager(db_path, tmp_path / "data" / "backups", now=initial_clock.now)
 
         first = manager.daily_backup()
         assert first is not None and first.exists()

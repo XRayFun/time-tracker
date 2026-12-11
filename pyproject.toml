@@ -13,6 +13,7 @@ authors = [{ name = "XRayFun" }]
 dependencies = [
     "fastapi>=0.115,<1",
     "pydantic>=2.10,<3",
+    "pdfminer.six>=20250506",
     "PySide6>=6.8,<7",
     "tzdata>=2025.2",
     "uvicorn>=0.30,<1",

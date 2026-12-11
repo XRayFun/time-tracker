@@ -327,3 +327,52 @@ def test_rule_description_variants():
     text = rule_description(override)
     assert "исключению" in text.lower()
     assert "отпуск" in text
+
+
+def historical_2025_client():
+    common = {"source": "OVERRIDE", "comment": "Производственный календарь 2025"}
+    return FakeCalendarClient({
+        "2025-11-01": {"kind": WORKDAY, "norm_minutes": 420, **common},
+        "2025-11-03": {"kind": DAY_OFF, "norm_minutes": 0, **common},
+        "2025-11-04": {"kind": DAY_OFF, "norm_minutes": 0, **common},
+        "2025-12-31": {"kind": DAY_OFF, "norm_minutes": 0, **common},
+    })
+
+
+def test_year_and_month_navigation_loads_visible_exception_dates():
+    client = historical_2025_client()
+    dialog = make_dialog(client, year=2026, month=12)
+    assert not dialog.overrides_list.count()
+    dialog.calendar.setCurrentPage(2025, 11)
+    assert dialog.year == 2025
+    assert dialog.month == 11
+    assert "days:2025-11" in client.calls
+    assert dialog.overrides_list.count() == 3
+    assert "Ноябрь 2025" in dialog.windowTitle()
+    assert dialog.days["2025-11-01"]["norm_minutes"] == 420
+    dialog.calendar.setCurrentPage(2025, 12)
+    assert "days:2025-12" in client.calls
+    assert dialog.overrides_list.count() == 1
+    assert "31.12.2025" in dialog.overrides_list.item(0).text()
+    assert "Декабрь 2025" in dialog.windowTitle()
+
+
+def test_successful_year_import_switches_calendar_to_imported_year(monkeypatch):
+    import time_tracker.ui.production_calendar_dialog as production_ui
+    from PySide6.QtWidgets import QDialog
+
+    class FinishedImportDialog:
+        def __init__(self, client, year, parent):
+            self.applied_year = 2025
+
+        def exec(self):
+            return QDialog.Accepted
+
+    monkeypatch.setattr(production_ui, "ProductionCalendarImportDialog", FinishedImportDialog)
+    client = historical_2025_client()
+    dialog = make_dialog(client, year=2026, month=12)
+    dialog._open_production_import()
+    assert dialog.year == 2025
+    assert dialog.month == 12
+    assert "days:2025-12" in client.calls
+    assert "31.12.2025" in dialog.overrides_list.item(0).text()
