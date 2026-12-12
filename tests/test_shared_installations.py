@@ -217,5 +217,29 @@ def test_version_five_assigns_existing_rows_and_preserves_old_hmac(tmp_path):
     repo.close()
 
 
+def test_single_owner_calendar_and_audit_are_intentionally_shared(tmp_path, monkeypatch):
+    """Один владелец делит календарь и аудит; namespace — для concurrent state."""
+    (writer, other), repo, _clock = _shared_clients(tmp_path, monkeypatch)
+    changed = writer.put(
+        "/api/v1/calendar/days/2026-12-04",
+        json={"kind": "DAY_OFF", "norm_minutes": 0, "comment": "shared installation calendar"},
+    )
+    assert changed.status_code == 200, changed.text
+    read_back = other.get("/api/v1/calendar/days/2026-12-04")
+    assert read_back.status_code == 200
+    assert read_back.json()["kind"] == "DAY_OFF"
+    assert read_back.json()["norm_minutes"] == 0
+
+    # Общая цепочка владельца доступна через Bearer, UUID лишь маркирует источник.
+    audit = other.get("/api/v1/audit/events")
+    assert audit.status_code == 200
+    events = audit.json()["items"]
+    # writer — первая установка (INSTALLATION_A), поэтому её UUID сохраняется в metadata.
+    assert any(event.get("installation_id") == INSTALLATION_A for event in events)
+    integrity = other.get("/api/v1/audit/integrity")
+    assert integrity.status_code == 200
+    assert integrity.json()["valid"] is True
+
+
 def first_backup(path: Path) -> bool:
     return any(path.glob("*.db"))

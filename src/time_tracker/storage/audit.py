@@ -204,7 +204,11 @@ class AuditTrail:
         offset: int = 0,
         before_id: int | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
-        """Страница новых→старых; before_id — стабильный курсор выгрузки."""
+        """Общий журнал владельца, newest→oldest; before_id — стабильный курсор.
+
+        Доступ ко всем записям намеренно общий для Bearer-владельца, не tenant.
+        UUID в событии описывает источник операции для расследования, а не ACL.
+        """
         with self._repo._lock:
             where = "WHERE event_id < ?" if before_id is not None else ""
             where_params: tuple[int, ...] = (before_id,) if before_id is not None else ()

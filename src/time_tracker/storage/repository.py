@@ -159,7 +159,12 @@ class SQLiteRepository:
         )
 
     def current_installation_id(self) -> str:
-        """UUID клиента из request context либо локальной runtime-установки."""
+        """UUID для управления конкурентностью, не граница авторизации.
+
+        Настройки, профиль, календарь и отчёты одного владельца общие для всех
+        установок с одинаковым Bearer-токеном. Namespace применяется только к
+        активным интервалам, проверке пересечений и идемпотентности.
+        """
         return request_installation_id() or self._installation_id
 
     def idempotency_namespace(self, key: str) -> str:

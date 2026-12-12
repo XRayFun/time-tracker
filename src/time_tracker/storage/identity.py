@@ -17,6 +17,11 @@ _request_installation: ContextVar[str | None] = ContextVar(
 
 
 def validate_installation_id(value: str) -> str:
+    """Проверить только формат/namespace, а не владельца или авторизацию.
+
+    Bearer-токен — единый знак доверия владельца и всех его установок.
+    UUID не является вторым credential и не образует tenant boundary.
+    """
     code = str(uuid.UUID(str(value).strip())).lower()
     if len(code) != 36:
         raise ValueError("Invalid installation identifier")
