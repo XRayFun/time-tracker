@@ -17,10 +17,11 @@ from ..domain.models import CalendarOverride, WorkInterval
 from ..domain.settings import DefaultSchedule, DefaultSettingsEnvelope
 from ..domain.time import format_moscow, moscow_now, parse_moscow_datetime, require_moscow_datetime
 from . import settings as settings_storage
+from .identity import request_installation_id, resolve_installation_id
 
 _MOSCOW = ZoneInfo("Europe/Moscow")
 
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 _COMMENT_UNCHANGED = object()
 
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -112,10 +113,26 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END
         """,
     ),
+    # v5: идентификатор установки. Источник старого аудита вычисляется без
+    # UPDATE, чтобы сохранить запрещённые append-only триггеры и HMAC-хэши.
+    5: (
+        "ALTER TABLE work_intervals ADD COLUMN installation_id TEXT",
+        "ALTER TABLE idempotency_keys ADD COLUMN installation_id TEXT",
+        "ALTER TABLE audit_events ADD COLUMN installation_id TEXT",
+        "DROP INDEX IF EXISTS uq_one_active_interval",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_one_active_interval
+            ON work_intervals (COALESCE(installation_id, ''))
+            WHERE end_at IS NULL AND deleted_at IS NULL
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_intervals_installation ON work_intervals (installation_id)",
+    ),
 }
 
 
 class SQLiteRepository:
+    backend_name = "sqlite"
+
     """Единственная точка доступа к data/time-tracker.db.
 
     Все мутации выполняются внутри ``write_transaction`` (BEGIN IMMEDIATE
@@ -129,6 +146,7 @@ class SQLiteRepository:
         now: Callable[[], datetime] = moscow_now,
         *,
         backup_dir: Path | str | None = None,
+        installation_id: str | None = None,
     ) -> None:
         self._db_path = Path(db_path)
         self._now = now
@@ -136,6 +154,16 @@ class SQLiteRepository:
         self._conn: sqlite3.Connection | None = None
         self._tx_depth = 0
         self._backup_dir = Path(backup_dir) if backup_dir is not None else self._db_path.parent / "backups"
+        self._installation_id = installation_id or resolve_installation_id(
+            self._backup_dir.parent / "installation-id"
+        )
+
+    def current_installation_id(self) -> str:
+        """UUID клиента из request context либо локальной runtime-установки."""
+        return request_installation_id() or self._installation_id
+
+    def idempotency_namespace(self, key: str) -> str:
+        return f"{self.current_installation_id()}:{key}"
 
     # ------------------------------------------------------------------ init
 
@@ -183,13 +211,18 @@ class SQLiteRepository:
     def _migrate(self, had_data: bool) -> None:
         from .backups import BackupManager
 
-        pending = [v for v in sorted(_MIGRATIONS) if v not in self._applied_versions()]
+        applied_versions = self._applied_versions()
+        pending = [v for v in sorted(_MIGRATIONS) if v not in applied_versions]
         if not pending:
             return
         if had_data:
             BackupManager(self._db_path, self._backup_dir, now=self._now).create_backup()
         with self.write_transaction():
             for version in pending:
+                if version > 1 and version - 1 not in applied_versions:
+                    # После сбоя промежуточной миграции не применять поздние
+                    # изменения поверх неполной схемы.
+                    break
                 statements = _MIGRATIONS[version]
                 if version == 2:
                     # Резолв в момент применения: позволяет откатить частично
@@ -197,10 +230,23 @@ class SQLiteRepository:
                     statements = settings_storage.migration_2_statements()
                 for statement in statements:
                     self._connection.execute(statement)
+                if version == 5:
+                    # Все существующие интервалы принадлежат этой первой установке.
+                    # Namespace старых ключей также сохраняет безопасный replay.
+                    self._connection.execute(
+                        "UPDATE work_intervals SET installation_id = ? WHERE installation_id IS NULL",
+                        (self._installation_id,),
+                    )
+                    self._connection.execute(
+                        "UPDATE idempotency_keys SET key = ? || key, installation_id = ? "
+                        "WHERE installation_id IS NULL",
+                        (self._installation_id + ":", self._installation_id),
+                    )
                 self._connection.execute(
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                     (version, format_moscow(self._now())),
                 )
+                applied_versions.add(version)
 
     # ----------------------------------------------------------- transactions
 
@@ -282,7 +328,7 @@ class SQLiteRepository:
     ) -> list[int]:
         sql = (
             "SELECT id FROM work_intervals "
-            "WHERE deleted_at IS NULL AND id != ? "
+            "WHERE deleted_at IS NULL AND id != ? AND installation_id = ? "
             "AND (end_at IS NULL OR end_at > ?) "
             "AND (? IS NULL OR start_at < ?)"
         )
@@ -290,6 +336,7 @@ class SQLiteRepository:
             sql,
             (
                 exclude_id if exclude_id is not None else -1,
+                self.current_installation_id(),
                 format_moscow(start_at),
                 format_moscow(end_at) if end_at is not None else None,
                 format_moscow(end_at) if end_at is not None else None,
@@ -306,7 +353,9 @@ class SQLiteRepository:
 
     def _ensure_no_active(self) -> None:
         row = self._connection.execute(
-            "SELECT id FROM work_intervals WHERE end_at IS NULL AND deleted_at IS NULL"
+            "SELECT id FROM work_intervals "
+            "WHERE end_at IS NULL AND deleted_at IS NULL AND installation_id = ?",
+            (self.current_installation_id(),)
         ).fetchone()
         if row is not None:
             raise ConflictError(
@@ -325,9 +374,13 @@ class SQLiteRepository:
             if conflicts:
                 self._raise_overlap(conflicts)
             cursor = self._connection.execute(
-                "INSERT INTO work_intervals (start_at, end_at, created_at, updated_at, version, deleted_at) "
-                "VALUES (?, NULL, ?, ?, 1, NULL)",
-                (format_moscow(start_at), format_moscow(created_at), format_moscow(created_at)),
+                "INSERT INTO work_intervals "
+                "(installation_id, start_at, end_at, created_at, updated_at, version, deleted_at) "
+                "VALUES (?, ?, NULL, ?, ?, 1, NULL)",
+                (
+                    self.current_installation_id(),
+                    format_moscow(start_at), format_moscow(created_at), format_moscow(created_at),
+                ),
             )
             return self.get_interval(int(cursor.lastrowid))
 
@@ -336,7 +389,9 @@ class SQLiteRepository:
         updated_at = require_moscow_datetime(updated_at)
         with self.write_transaction():
             row = self._connection.execute(
-                "SELECT * FROM work_intervals WHERE end_at IS NULL AND deleted_at IS NULL"
+                "SELECT * FROM work_intervals "
+                "WHERE end_at IS NULL AND deleted_at IS NULL AND installation_id = ?",
+                (self.current_installation_id(),),
             ).fetchone()
             if row is None:
                 raise ConflictError(
@@ -356,9 +411,12 @@ class SQLiteRepository:
 
     def get_active_interval(self) -> WorkInterval | None:
         row = self._connection.execute(
-            "SELECT * FROM work_intervals WHERE end_at IS NULL AND deleted_at IS NULL"
+            "SELECT * FROM work_intervals "
+            "WHERE end_at IS NULL AND deleted_at IS NULL AND installation_id = ?",
+            (self.current_installation_id(),)
         ).fetchone()
         return self._interval_from_row(row) if row is not None else None
+
 
     def create_interval(
         self,
@@ -378,9 +436,10 @@ class SQLiteRepository:
                 self._raise_overlap(conflicts)
             cursor = self._connection.execute(
                 "INSERT INTO work_intervals "
-                "(start_at, end_at, created_at, updated_at, version, deleted_at, comment) "
-                "VALUES (?, ?, ?, ?, 1, NULL, ?)",
+                "(installation_id, start_at, end_at, created_at, updated_at, version, deleted_at, comment) "
+                "VALUES (?, ?, ?, ?, ?, 1, NULL, ?)",
                 (
+                    self.current_installation_id(),
                     format_moscow(start_at),
                     format_moscow(end_at),
                     format_moscow(created_at),
@@ -410,11 +469,15 @@ class SQLiteRepository:
         date_to: date | None,
         active: bool | None,
         include_deleted: bool,
+        installation_scoped: bool = False,
     ) -> tuple[str, list[Any]]:
         conditions: list[str] = []
         params: list[Any] = []
         if not include_deleted:
             conditions.append("deleted_at IS NULL")
+        if installation_scoped:
+            conditions.append("installation_id = ?")
+            params.append(self.current_installation_id())
         if active is True:
             conditions.append("end_at IS NULL")
         elif active is False:
@@ -479,6 +542,7 @@ class SQLiteRepository:
         date_to: date | None = None,
         month: str | None = None,
         include_deleted: bool = False,
+        installation_scoped: bool = False,
     ) -> list[WorkInterval]:
         where, params = self._interval_filter_sql(
             month=month,
@@ -486,6 +550,7 @@ class SQLiteRepository:
             date_to=date_to,
             active=None,
             include_deleted=include_deleted,
+            installation_scoped=installation_scoped,
         )
         rows = self._connection.execute(
             f"SELECT * FROM work_intervals{where} ORDER BY start_at ASC, id ASC", params
@@ -720,6 +785,7 @@ class SQLiteRepository:
         """
         if not key:
             raise ValidationError("Ключ идемпотентности не может быть пустым", code="INVALID_IDEMPOTENCY_KEY")
+        key = self.idempotency_namespace(key)
         with self.write_transaction():
             row = self._connection.execute(
                 "SELECT * FROM idempotency_keys WHERE key = ?", (key,)
@@ -735,10 +801,12 @@ class SQLiteRepository:
                 return int(row["status"]), body, True
             status, body = operation()
             self._connection.execute(
-                "INSERT INTO idempotency_keys (key, request_hash, status, response_body, created_at) "
-                "VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO idempotency_keys "
+                "(key, installation_id, request_hash, status, response_body, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     key,
+                    self.current_installation_id(),
                     request_hash,
                     int(status),
                     json.dumps(body, ensure_ascii=False) if body is not None else None,

@@ -34,6 +34,7 @@ from .autostart import AutostartController
 from .calendar_dialog import format_minutes
 from .i18n import available_languages, current_language, language_manager, select_language, tr, weekday_names
 from .preferences import UiPreferences
+from .storage_settings import StorageSettingsWidget
 
 WEEKDAY_RU = [
     "Понедельник", "Вторник", "Среда", "Четверг",
@@ -84,7 +85,7 @@ class SettingsDialog(QDialog):
         self._error_refresh = None
 
         self.setWindowTitle(tr("Настройки"))
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(680)
         self._build_ui()
         language_manager().language_changed.connect(self._retranslate_ui)
         self._set_controls_enabled(False)
@@ -109,6 +110,9 @@ class SettingsDialog(QDialog):
         language_layout.addWidget(self.language_hint, 1, 0, 1, 2)
         layout.addWidget(self.language_box)
         self.language_combo.currentIndexChanged.connect(self._change_language)
+
+        self.storage_settings = StorageSettingsWidget(self.client, self.executor, parent=self)
+        layout.addWidget(self.storage_settings)
 
         schedule_box = QGroupBox("График по умолчанию", self)
         self.schedule_box = schedule_box
@@ -209,6 +213,7 @@ class SettingsDialog(QDialog):
         self.language_box.setTitle(tr("Интерфейс"))
         self.language_label.setText(tr("Язык:"))
         self.language_hint.setText(tr("Выбор языка применяется сразу."))
+        self.storage_settings._retranslate_ui()
         self.schedule_box.setTitle(tr("График по умолчанию"))
         for source, label in self.time_labels:
             label.setText(tr(source))

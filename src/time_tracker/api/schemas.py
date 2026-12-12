@@ -29,6 +29,7 @@ class HealthOut(BaseModel):
     status: str
     version: str
     timezone: str
+    database_backend: str | None = None
 
 
 class IntervalOut(BaseModel):
@@ -122,6 +123,7 @@ class AuditEventOut(BaseModel):
     request_hash: str
     previous_hash: str
     entry_hash: str
+    installation_id: str | None = None
 
 
 class AuditListOut(BaseModel):

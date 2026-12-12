@@ -8,6 +8,7 @@ CalendarService, ReportService) над SQLiteRepository.
 from __future__ import annotations
 
 import logging
+import os
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -35,6 +36,13 @@ from time_tracker.domain.time import Clock, SystemClock, moscow_now
 from time_tracker.paths import project_root
 from time_tracker.storage.audit import AuditTrail
 from time_tracker.storage.backups import BackupManager
+from time_tracker.storage.config import POSTGRESQL, SQLITE, load_connection
+from time_tracker.storage.identity import (
+    INSTALLATION_HEADER,
+    installation_context,
+    request_installation_id,
+    validate_installation_id,
+)
 from time_tracker.storage.repository import SQLiteRepository
 
 from . import errors as api_errors
@@ -71,7 +79,11 @@ logger = logging.getLogger("time_tracker.api")
 
 API_PREFIX = "/api/v1"
 HEALTH_PATH = f"{API_PREFIX}/health"
-ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
+ALLOWED_HOSTS = {"127.0.0.1", "localhost"} | {
+    value.strip().lower()
+    for value in os.environ.get("TIME_TRACKER_ALLOWED_HOSTS", "").split(",")
+    if value.strip()
+}
 
 
 def _to_bad_request(exc: ValidationError) -> ValidationError:
@@ -136,18 +148,46 @@ def create_app(
     """Фабрика приложения; все зависимости заменяемы для тестов."""
     base_dir = Path(project_dir) if project_dir is not None else project_root()
     clock_instance: Clock = clock if clock is not None else SystemClock()
+    database_backend = getattr(repository, "backend_name", SQLITE)
     if repository is None:
-        repo = SQLiteRepository(
-            base_dir / "data" / "time-tracker.db",
-            now=clock_instance.now,
-            backup_dir=base_dir / "data" / "backups",
+        connection_settings = load_connection()
+        database_backend = os.environ.get(
+            "TIME_TRACKER_DATABASE_BACKEND",
+            connection_settings.database_backend,
         )
-        repo.initialize()
-        BackupManager(
-            base_dir / "data" / "time-tracker.db",
-            base_dir / "data" / "backups",
-            now=clock_instance.now,
-        ).daily_backup()
+        if database_backend == POSTGRESQL:
+            from time_tracker.storage.config import postgres_dsn_from_environment
+            from time_tracker.storage.identity import resolve_installation_id
+            from time_tracker.storage.postgres import PostgresRepository
+
+            try:
+                repo = PostgresRepository(
+                    postgres_dsn_from_environment(),
+                    now=clock_instance.now,
+                    backup_dir=base_dir / "data" / "backups",
+                    installation_id=resolve_installation_id(base_dir / "data" / "installation-id"),
+                )
+                repo.initialize()
+                repo.create_backup()
+            except Exception as exc:
+                # Драйвер может включить DSN в сообщение: в лог передаём только класс.
+                raise RuntimeError(
+                    f"Не удалось инициализировать PostgreSQL ({type(exc).__name__})"
+                ) from None
+        elif database_backend == SQLITE:
+            repo = SQLiteRepository(
+                base_dir / "data" / "time-tracker.db",
+                now=clock_instance.now,
+                backup_dir=base_dir / "data" / "backups",
+            )
+            repo.initialize()
+            BackupManager(
+                base_dir / "data" / "time-tracker.db",
+                base_dir / "data" / "backups",
+                now=clock_instance.now,
+            ).daily_backup()
+        else:
+            raise ValueError("TIME_TRACKER_DATABASE_BACKEND должен быть sqlite или postgresql")
     else:
         repo = repository
     resolved_token = resolve_token(token, base_dir)
@@ -227,7 +267,17 @@ def create_app(
     async def local_perimeter(request: Request, call_next: Callable[[Request], Any]) -> Any:
         request.state.audit_logged = False
         request.state.audit_request_data = None
-        with request_audit_context(request):
+        raw_installation = request.headers.get(INSTALLATION_HEADER)
+        try:
+            installation_id = validate_installation_id(raw_installation) if raw_installation else None
+        except (ValueError, TypeError):
+            with request_audit_context(request):
+                response = api_errors.error_response(
+                    400, "INVALID_INSTALLATION_ID", "Некорректный идентификатор установки"
+                )
+                _record_http_error_safely(request, 400, "INVALID_INSTALLATION_ID")
+                return response
+        with installation_context(installation_id), request_audit_context(request):
             host = request.headers.get("host", "").rsplit(":", 1)[0].lower()
             if host not in ALLOWED_HOSTS:
                 response = api_errors.error_response(
@@ -329,7 +379,16 @@ def create_app(
         summary="Проверка backend",
     )
     async def health() -> dict[str, Any]:
-        return {"status": "ok", "version": __version__, "timezone": "Europe/Moscow"}
+        return {
+            "status": "ok", "version": __version__, "timezone": "Europe/Moscow",
+            "database_backend": database_backend,
+        }
+
+    @app.get(f"{API_PREFIX}/installation", tags=["service"], summary="UUID текущей установки")
+    async def current_installation() -> dict[str, str]:
+        return {
+            "installation_id": request_installation_id() or repo.current_installation_id(),
+        }
 
     tracking_tags = ["tracking"]
 

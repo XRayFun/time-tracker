@@ -11,10 +11,13 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
 from .i18n import tr
+from ..storage.config import configured_api_url
+from ..storage.identity import INSTALLATION_HEADER, read_installation_id
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8765/api/v1"
 TOKEN_ENV = "TIME_TRACKER_API_TOKEN"
@@ -65,14 +68,20 @@ class ApiClient:
 
     def __init__(
         self,
-        base_url: str = DEFAULT_BASE_URL,
+        base_url: str | None = None,
         token: str | None = None,
         *,
         token_file: str | Path | None = None,
         timeout: float = DEFAULT_TIMEOUT,
+        installation_id: str | None = None,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        self.base_url = (base_url or configured_api_url()).rstrip("/")
         self.timeout = timeout
+        self.installation_id = (
+            installation_id
+            or read_installation_id(Path(token_file).parent / "installation-id" if token_file else _default_token_file().parent / "installation-id")
+            or str(uuid.uuid4())
+        )
         resolved = resolve_token(token, token_file=token_file)
         self.token: str | None = resolved
         self._token_file = token_file
@@ -89,7 +98,12 @@ class ApiClient:
         }
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
+        headers[INSTALLATION_HEADER] = self.installation_id
         return headers
+
+    def installation(self) -> dict[str, Any]:
+        result = self.request("GET", "installation")
+        return result if isinstance(result, dict) else {}
 
     def _url(self, path: str, params: dict[str, Any] | None = None) -> str:
         url = f"{self.base_url}/{path.lstrip('/')}"

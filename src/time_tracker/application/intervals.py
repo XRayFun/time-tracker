@@ -219,7 +219,13 @@ class IntervalService:
     ) -> None:
         start_day: date = start_at.date()
         end_day = (end_at or start_at).date()
-        items = list_for_range(self._repo, start_day, end_day, include_deleted=False)
+        items = list_for_range(
+            self._repo,
+            start_day,
+            end_day,
+            include_deleted=False,
+            installation_scoped=True,
+        )
         conflicts = [
             item.id
             for item in items

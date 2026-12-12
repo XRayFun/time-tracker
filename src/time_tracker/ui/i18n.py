@@ -9,6 +9,7 @@ from PySide6.QtCore import QDate, QEvent, QLocale, QObject, Signal
 from PySide6.QtWidgets import QApplication, QDialogButtonBox, QMessageBox
 
 from .i18n_catalog import TRANSLATIONS
+from .i18n_storage import STORAGE_TRANSLATIONS
 from .preferences import UiPreferences
 
 LANGUAGE_RU = "ru"
@@ -111,6 +112,8 @@ class LanguageManager(QObject):
 
 
 _manager = LanguageManager()
+for _language_code, _catalog in STORAGE_TRANSLATIONS.items():
+    TRANSLATIONS.setdefault(_language_code, {}).update(_catalog)
 
 
 def language_manager() -> LanguageManager:

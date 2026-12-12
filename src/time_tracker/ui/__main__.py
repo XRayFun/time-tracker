@@ -8,7 +8,9 @@ from typing import Any
 
 from PySide6.QtWidgets import QApplication
 
-from time_tracker.ui.api_client import DEFAULT_BASE_URL, ApiClient
+from time_tracker.storage.config import LOCAL_MODE, apply_environment, load_connection
+from time_tracker.storage.identity import resolve_installation_id
+from time_tracker.ui.api_client import ApiClient
 from time_tracker.ui.backend_process import BackendProcess
 from time_tracker.ui.i18n import install_standard_texts, load_saved_language, tr
 from time_tracker.ui.icons import load_app_icon, set_windows_app_id
@@ -29,6 +31,8 @@ def start_minimized_from_settings(settings: Any) -> bool:
 
 def main() -> int:
     set_windows_app_id()
+    connection = load_connection()
+    apply_environment(connection)
     load_saved_language()
     app = QApplication(sys.argv)
     app.setApplicationName("Time Tracker")
@@ -38,7 +42,10 @@ def main() -> int:
     app.setQuitOnLastWindowClosed(False)
     install_standard_texts(app)
 
-    backend = BackendProcess(DEFAULT_BASE_URL)
+    backend = BackendProcess(
+        connection.backend_url,
+        start_local=connection.mode == LOCAL_MODE,
+    )
     if not backend.ensure_running():
         from PySide6.QtWidgets import QMessageBox
 
@@ -48,7 +55,10 @@ def main() -> int:
             tr("Не удалось запустить backend. Проверьте журналы в data/logs."),
         )
         return 1
-    client = ApiClient(DEFAULT_BASE_URL)
+    installation_id = resolve_installation_id(
+        connection.runtime_directory / "data" / "installation-id"
+    )
+    client = ApiClient(connection.backend_url, installation_id=installation_id)
     try:
         minimized = start_minimized_from_settings(client.get_default_settings())
     except Exception:

@@ -218,7 +218,7 @@ def test_migration_v2_creates_app_defaults_v1_kept(tmp_path) -> None:
     repo2.initialize()
     applied = {row[0] for row in repo2._connection.execute(
         "SELECT version FROM schema_migrations").fetchall()}
-    assert applied == {1, 2, 3, 4}
+    assert applied == {1, 2, 3, 4, 5}
     # v1 данные не тронуты.
     assert repo2.get_interval(interval.id).id == interval.id
     # Профиль по умолчанию доступен.
@@ -240,9 +240,13 @@ def test_failed_migration_v2_leaves_v1_intact(tmp_path) -> None:
     # Возвращаем базу к состоянию "только v1": убираем объекты и записи v2/v3/v4.
     conn = sqlite3.connect(db)
     try:
-        conn.execute("DELETE FROM schema_migrations WHERE version IN (2, 3, 4)")
+        conn.execute("DELETE FROM schema_migrations WHERE version > 1")
         conn.execute("DROP TABLE app_defaults")
+        conn.execute("DROP INDEX IF EXISTS uq_one_active_interval")
+        conn.execute("DROP INDEX IF EXISTS ix_intervals_installation")
         conn.execute("ALTER TABLE work_intervals DROP COLUMN comment")
+        conn.execute("ALTER TABLE work_intervals DROP COLUMN installation_id")
+        conn.execute("ALTER TABLE idempotency_keys DROP COLUMN installation_id")
         conn.execute("DROP TABLE audit_events")
         conn.commit()
     finally:
@@ -279,7 +283,7 @@ def test_failed_migration_v2_leaves_v1_intact(tmp_path) -> None:
     repo3.initialize()
     applied = {row[0] for row in repo3._connection.execute(
         "SELECT version FROM schema_migrations").fetchall()}
-    assert applied == {1, 2, 3, 4}
+    assert applied == {1, 2, 3, 4, 5}
     assert repo3.get_interval(interval_id).id == interval_id
     assert repo3.get_default_settings().version == 1
     repo3.close()

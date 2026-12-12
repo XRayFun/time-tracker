@@ -532,7 +532,7 @@ def test_pragmas_and_schema(tmp_path) -> None:
         row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()
     }
     assert "uq_one_active_interval" in indexes
-    assert [row[0] for row in conn.execute("SELECT version FROM schema_migrations")] == [1, 2, 3, 4]
+    assert [row[0] for row in conn.execute("SELECT version FROM schema_migrations")] == [1, 2, 3, 4, 5]
     repo.close()
 
 
@@ -542,9 +542,12 @@ def test_db_level_unique_active_index(tmp_path) -> None:
     with pytest.raises(sqlite3.IntegrityError):
         with repo.write_transaction():
             repo._connection.execute(
-                "INSERT INTO work_intervals (start_at, end_at, created_at, updated_at, version, deleted_at) "
-                "VALUES (?, NULL, ?, ?, 1, NULL)",
-                (format_moscow(moscow(2026, 12, 3, 10, 0, 0)), format_moscow(BASE), format_moscow(BASE)),
+                "INSERT INTO work_intervals (installation_id, start_at, end_at, created_at, updated_at, version, deleted_at) "
+                "VALUES (?, ?, NULL, ?, ?, 1, NULL)",
+                (
+                    repo.current_installation_id(),
+                    format_moscow(moscow(2026, 12, 3, 10, 0, 0)), format_moscow(BASE), format_moscow(BASE),
+                ),
             )
     repo.close()
 
@@ -653,7 +656,7 @@ def test_migration_creates_pre_backup(tmp_path, monkeypatch) -> None:
             row[0]
             for row in repo2._connection.execute("SELECT version FROM schema_migrations").fetchall()
         ]
-        assert versions == [1, 2, 3, 4]
+        assert versions == [1, 2, 3, 4, 5]
         assert repo2.get_interval(interval.id).id == interval.id
 
         backups = sorted((tmp_path / "backups").glob("*.db"))

@@ -79,6 +79,7 @@ def list_for_range(
     to_day: date,
     *,
     include_deleted: bool = False,
+    installation_scoped: bool = False,
 ) -> list[WorkInterval]:
     """Совместимость двух вариантов репозитория.
 
@@ -86,14 +87,26 @@ def list_for_range(
     list[WorkInterval]`` (SQLiteRepository); поддержан также кортежный
     вариант ``(items, total)`` с позиционными датами.
     """
-    try:
-        result = repo.list_for_range(from_day, to_day, include_deleted=include_deleted)
-    except TypeError:
-        result = repo.list_for_range(
-            date_from=from_day,
-            date_to=to_day,
-            include_deleted=include_deleted,
-        )
+    if installation_scoped:
+        try:
+            result = repo.list_for_range(
+                date_from=from_day,
+                date_to=to_day,
+                include_deleted=include_deleted,
+                installation_scoped=True,
+            )
+        except TypeError:
+            # Старые repo-doubles ведут себя как одна локальная установка.
+            installation_scoped = False
+    if not installation_scoped:
+        try:
+            result = repo.list_for_range(from_day, to_day, include_deleted=include_deleted)
+        except TypeError:
+            result = repo.list_for_range(
+                date_from=from_day,
+                date_to=to_day,
+                include_deleted=include_deleted,
+            )
     if isinstance(result, tuple):
         return list(result[0])
     return list(result)

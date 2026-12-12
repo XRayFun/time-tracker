@@ -1,4 +1,4 @@
-"""Расположение файлов проекта; runtime-данные не покидают каталог проекта."""
+"""Runtime root: Documents для новой установки, прежний каталог — при наличии данных."""
 
 from __future__ import annotations
 
@@ -6,19 +6,15 @@ import os
 import sys
 from pathlib import Path
 
+# Публичные aliases os/sys сохраняются для совместимости с существующими
+# тестами и внешними точками настройки frozen-режима.
+
 
 def project_root() -> Path:
-    configured = os.environ.get("TIME_TRACKER_HOME")
-    if configured:
-        return Path(configured).expanduser().resolve()
-    if getattr(sys, "frozen", False):
-        executable_dir = Path(sys.executable).resolve().parent
-        # Штатная сборка содержит dist/backend/backend.exe и dist/ui/ui.exe.
-        # Оба процесса должны использовать одну БД и один API-токен в dist/.
-        if executable_dir.name in {"backend", "ui"} and executable_dir.parent.name == "dist":
-            return executable_dir.parent
-        return executable_dir
-    return Path(__file__).resolve().parents[2]
+    # Имя оставлено для совместимости; возвращает выбранный runtime root.
+    from .storage.config import runtime_directory
+
+    return runtime_directory()
 
 
 def data_dir() -> Path:

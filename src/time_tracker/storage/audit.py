@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from ..domain.time import format_moscow
+from .identity import request_installation_id
 
 GENESIS_HASH = "0" * 64
 MAX_STORED_PAYLOAD = 12_000
@@ -37,6 +38,7 @@ class AuditInput:
     request_hash: str
     idempotency_key: str | None = None
     error_code: str | None = None
+    installation_id: str | None = None
 
 
 def _json(value: Any) -> str:
@@ -108,7 +110,7 @@ class AuditTrail:
 
     @staticmethod
     def _signed_fields(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
-        return {
+        result = {
             "event_id": row["event_id"],
             "occurred_at": row["occurred_at"],
             "actor": row["actor"],
@@ -127,6 +129,14 @@ class AuditTrail:
             "request_hash": row["request_hash"],
             "previous_hash": row["previous_hash"],
         }
+        installation_id = (
+            row["installation_id"]
+            if "installation_id" in row.keys()
+            else row.get("installation_id") if isinstance(row, dict) else None
+        )
+        if installation_id is not None:
+            result["installation_id"] = installation_id
+        return result
 
     def append(self, event: AuditInput) -> int:
         """Добавить событие в текущей транзакции; UPDATE/DELETE запрещены триггерами."""
@@ -159,17 +169,22 @@ class AuditTrail:
                 ),
                 "request_hash": event.request_hash,
                 "previous_hash": previous_hash,
+                "installation_id": (
+                    event.installation_id
+                    or request_installation_id()
+                    or getattr(self._repo, "current_installation_id", lambda: None)()
+                ),
             }
             entry_hash = _event_hash(values, self._key)
             self._connection.execute(
                 "INSERT INTO audit_events ("
                 "event_id, occurred_at, actor, user_agent, method, action, path, "
                 "entity_type, entity_id, request_json, response_status, response_json, "
-                "outcome, error_code, idempotency_key_hash, request_hash, previous_hash, entry_hash"
+                "outcome, error_code, idempotency_key_hash, request_hash, previous_hash, installation_id, entry_hash"
                 ") VALUES ("
                 ":event_id, :occurred_at, :actor, :user_agent, :method, :action, :path, "
                 ":entity_type, :entity_id, :request_json, :response_status, :response_json, "
-                ":outcome, :error_code, :idempotency_key_hash, :request_hash, :previous_hash, :entry_hash"
+                ":outcome, :error_code, :idempotency_key_hash, :request_hash, :previous_hash, :installation_id, :entry_hash"
                 ")",
                 {**values, "entry_hash": entry_hash},
             )

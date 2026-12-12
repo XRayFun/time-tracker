@@ -43,6 +43,8 @@ PySide6_WebEngine==6.12.1.140
 pytest==9.2.0
 pytest-cov==7.1.0
 pywin32-ctypes==0.2.3
+psycopg==3.3.10
+psycopg-binary==3.3.10 ; implementation_name != "pypy"
 requests==2.34.2
 requests-oauthlib==2.0.0
 setuptools==84.2.1

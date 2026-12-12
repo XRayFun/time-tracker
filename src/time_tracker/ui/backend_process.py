@@ -45,12 +45,14 @@ class BackendProcess:
         command: list[str] | None = None,
         startup_timeout: float = 30.0,
         poll_interval: float = 0.5,
+        start_local: bool = True,
     ) -> None:
         self.base_url = base_url
         self.token = token
         self.command = command or default_backend_command()
         self.startup_timeout = startup_timeout
         self.poll_interval = poll_interval
+        self.start_local = start_local
         self.process: subprocess.Popen[Any] | None = None
 
     def make_client(self) -> ApiClient:
@@ -68,6 +70,8 @@ class BackendProcess:
         """Вернуть True, если backend доступен (запущен уже или поднят здесь)."""
         if self.is_healthy():
             return True
+        if not self.start_local:
+            return False
         self.process = self._spawn()
         deadline = time.monotonic() + self.startup_timeout
         while time.monotonic() < deadline:
