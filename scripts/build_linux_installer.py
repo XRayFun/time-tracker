@@ -61,8 +61,14 @@ def make_source_archive(files: Iterable[Path], project_root: Path = PROJECT_ROOT
                 info.uname = info.gname = ""
                 info.mtime = 0
                 info.mode = 0o644
-                with path.open("rb") as handle:
-                    archive.addfile(info, handle)
+                if path.suffix == ".sh":
+                    # Windows checkout не должен превращать Linux launcher в CRLF-скрипт.
+                    content = path.read_bytes().replace(b"\r\n", b"\n")
+                    info.size = len(content)
+                    archive.addfile(info, io.BytesIO(content))
+                else:
+                    with path.open("rb") as handle:
+                        archive.addfile(info, handle)
     return raw.getvalue()
 
 

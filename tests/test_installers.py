@@ -4,7 +4,10 @@ import base64
 import hashlib
 import importlib.util
 import io
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import tarfile
 
 import pytest
@@ -54,6 +57,15 @@ def test_archive_is_reproducible_safe_and_free_of_runtime_data() -> None:
             assert not member.name.startswith("/")
             assert ".." not in Path(member.name).parts
             assert "data" not in Path(member.name).parts
+
+
+def test_archive_normalizes_shell_line_endings(tmp_path: Path) -> None:
+    source = tmp_path / "launcher.sh"
+    source.write_bytes(b"#!/bin/sh\r\nexit 0\r\n")
+    payload = builder.make_source_archive([source], tmp_path)
+    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as archive:
+        member = archive.getmember("launcher.sh")
+        assert archive.extractfile(member).read() == b"#!/bin/sh\nexit 0\n"
 
 
 def test_generated_sh_has_verifiable_payload_and_versioned_name(tmp_path: Path) -> None:
@@ -127,3 +139,135 @@ def test_launcher_uses_xdg_runtime_but_respects_explicit_override() -> None:
     assert '${XDG_DATA_HOME:-"$HOME/.local/share"}' in script
     assert 'TIME_TRACKER_HOME=$DATA_HOME/TimeTracker' in script
     assert 'exec "$PYTHON" -m "@@MODULE@@" "$@"' in script
+
+
+def _shell() -> str:
+    configured = os.environ.get("TIME_TRACKER_TEST_SHELL")
+    candidates = [configured] if configured else []
+    if os.name == "nt":
+        candidates.extend([r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files\Git\usr\bin\bash.exe"])
+    else:
+        candidates.append(shutil.which("sh"))
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return candidate
+    pytest.skip("POSIX shell is not available for installer behavioral tests")
+
+
+def _shell_environment(home: Path) -> tuple[dict[str, str], str]:
+    shell = _shell()
+    subprocess.run([shell, "-n", "installer/linux-uninstall.sh"], cwd=ROOT, check=True)
+    posix_home = subprocess.check_output([shell, "-c", "pwd"], cwd=home, text=True).strip()
+    env = os.environ.copy()
+    env.update(
+        {
+            "HOME": posix_home,
+            "XDG_DATA_HOME": f"{posix_home}/.local/share",
+            "XDG_CONFIG_HOME": f"{posix_home}/.config",
+            "TIME_TRACKER_HOME": "",
+            "MSYS": "winsymlinks:lnk",
+        }
+    )
+    return env, posix_home
+
+
+def _fake_installation(prefix: Path, runtime: Path) -> Path:
+    script = prefix / "uninstall.sh"
+    runtime.mkdir(parents=True, exist_ok=True)
+    prefix.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / "installer" / "linux-uninstall.sh", script)
+    (prefix / ".time-tracker-installation").write_text("time-tracker-sh-v1 version=0.1.0\n", encoding="utf-8")
+    (runtime / "user-data.txt").write_text("must survive\n", encoding="utf-8")
+    return script
+
+
+@pytest.mark.parametrize(
+    ("prefix_name", "runtime_name"),
+    [
+        (".local/share/TimeTracker", ".local/share/TimeTracker"),
+        (".local/share", ".local/share/TimeTracker"),
+        (".local/share/TimeTracker/application", ".local/share/TimeTracker"),
+        ("custom-runtime", "custom-runtime/data"),
+    ],
+)
+def test_uninstall_rejects_overlapping_paths_before_any_deletion(
+    tmp_path: Path, prefix_name: str, runtime_name: str
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    env, posix_home = _shell_environment(home)
+    prefix = home / prefix_name
+    runtime = home / runtime_name
+    script = _fake_installation(prefix, runtime)
+    env["TIME_TRACKER_HOME"] = f"{posix_home}/{runtime_name}"
+    result = subprocess.run(
+        [_shell(), script.name, "--yes"], cwd=script.parent, env=env, capture_output=True, text=True
+    )
+    assert result.returncode != 0
+    assert "paths overlap" in result.stderr
+    assert script.is_file()
+    assert (prefix / ".time-tracker-installation").is_file()
+    assert (runtime / "user-data.txt").read_text(encoding="utf-8") == "must survive\n"
+
+
+def test_uninstall_allows_disjoint_paths_and_preserves_runtime(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    env, _ = _shell_environment(home)
+    prefix = home / ".local/lib/time-tracker"
+    runtime = home / ".local/share/TimeTracker"
+    script = _fake_installation(prefix, runtime)
+    unowned = home / "unrelated.txt"
+    unowned.write_text("keep too\n", encoding="utf-8")
+    result = subprocess.run(
+        [_shell(), script.relative_to(home).as_posix(), "--yes"],
+        cwd=home,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not prefix.exists()
+    assert (runtime / "user-data.txt").read_text(encoding="utf-8") == "must survive\n"
+    assert unowned.is_file()
+
+
+def _fake_ui_launcher(home: Path) -> tuple[Path, Path]:
+    app = home / ".local/lib/time-tracker"
+    bin_dir = app / "bin"
+    python_dir = app / "venv" / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    python_dir.mkdir(parents=True, exist_ok=True)
+    script = bin_dir / "time-tracker-ui"
+    template = (ROOT / "installer" / "linux-launcher.sh").read_text(encoding="utf-8")
+    script.write_text(template.replace("@@MODULE@@", "time_tracker.ui.__main__"), encoding="utf-8")
+    (python_dir / "python").write_text("#!/bin/sh\nprintf '%s' \"$TIME_TRACKER_HOME\" > \"$HOME/python-called.txt\"\n", encoding="utf-8")
+    return script, app
+
+
+def test_launcher_rejects_runtime_inside_application_before_execution(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    env, posix_home = _shell_environment(home)
+    script, app = _fake_ui_launcher(home)
+    relative_app = app.relative_to(home).as_posix()
+    env["TIME_TRACKER_HOME"] = f"{posix_home}/{relative_app}/runtime"
+    result = subprocess.run(
+        [_shell(), str(script.relative_to(home))], cwd=home, env=env, capture_output=True, text=True
+    )
+    assert result.returncode != 0
+    assert "must be disjoint" in result.stderr
+    assert not (home / "python-called.txt").exists()
+
+
+def test_launcher_canonicalizes_safe_runtime_before_execution(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    env, posix_home = _shell_environment(home)
+    script, _ = _fake_ui_launcher(home)
+    env["TIME_TRACKER_HOME"] = f"{posix_home}/.local/share/../safe-runtime"
+    result = subprocess.run(
+        [_shell(), str(script.relative_to(home))], cwd=home, env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    assert (home / "python-called.txt").read_text(encoding="utf-8") == f"{posix_home}/.local/safe-runtime"

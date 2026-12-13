@@ -35,7 +35,12 @@ if [ "${HOME:-}" = "" ]; then
     echo "Time Tracker: HOME is not set" >&2
     exit 1
 fi
-if [ "$PREFIX" = "/" ] || [ "$PREFIX" = "$HOME" ] || [ ! -f "$PREFIX/.time-tracker-installation" ]; then
+if ! command -v realpath >/dev/null 2>&1; then
+    echo "Time Tracker: required command not found: realpath" >&2
+    exit 1
+fi
+HOME_DIR=$(realpath -m -- "$HOME")
+if [ "$PREFIX" = "/" ] || [ "$PREFIX" = "$HOME_DIR" ] || [ ! -f "$PREFIX/.time-tracker-installation" ]; then
     echo "Time Tracker: refusing to remove unrecognized directory: $PREFIX" >&2
     exit 1
 fi
@@ -49,7 +54,17 @@ CONFIG_HOME=${XDG_CONFIG_HOME:-"$HOME/.config"}
 BIN_DIR="$HOME/.local/bin"
 DESKTOP_FILE="$DATA_HOME/applications/time-tracker.desktop"
 AUTOSTART_FILE="$CONFIG_HOME/autostart/time-tracker.desktop"
-RUNTIME_DIR="$DATA_HOME/TimeTracker"
+RUNTIME_DIR=$(realpath -m -- "${TIME_TRACKER_HOME:-$DATA_HOME/TimeTracker}")
+paths_overlap() {
+    [ "$1" = "$2" ] && return 0
+    case $1 in "$2"/*) return 0 ;; esac
+    case $2 in "$1"/*) return 0 ;; esac
+    return 1
+}
+if paths_overlap "$PREFIX" "$RUNTIME_DIR"; then
+    echo "Time Tracker: refusing removal: application and runtime paths overlap (prefix=$PREFIX runtime=$RUNTIME_DIR)" >&2
+    exit 1
+fi
 
 if [ "$ASSUME_YES" -ne 1 ]; then
     if [ ! -t 0 ]; then
@@ -93,6 +108,8 @@ remove_owned_link "$BIN_DIR/time-tracker-uninstall" "$PREFIX"
 remove_marked_file "$DESKTOP_FILE"
 remove_marked_file "$AUTOSTART_FILE"
 
+# Не пытаться удалять каталог, из которого мог быть вызван uninstall.
+CDPATH= cd -- "$HOME"
 # Only the application tree has been selected; XDG runtime data is never passed here.
 rm -rf -- "$PREFIX"
 

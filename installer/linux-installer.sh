@@ -90,11 +90,27 @@ case $PREFIX in
     /*) ;;
     *) die "--prefix must be an absolute path" ;;
 esac
-[ "$PREFIX" != "/" ] && [ "$PREFIX" != "$HOME" ] || die "unsafe installation prefix"
 case $PREFIX in
     *'
 '*) die "--prefix must not contain newlines" ;;
 esac
+command -v realpath >/dev/null 2>&1 || die "required command not found: realpath"
+PREFIX=$(realpath -m -- "$PREFIX")
+HOME_DIR=$(realpath -m -- "$HOME")
+[ "$PREFIX" != "/" ] && [ "$PREFIX" != "$HOME_DIR" ] || die "unsafe installation prefix"
+BIN_DIR="$HOME/.local/bin"
+DATA_HOME=${XDG_DATA_HOME:-"$HOME/.local/share"}
+CONFIG_HOME=${XDG_CONFIG_HOME:-"$HOME/.config"}
+RUNTIME_DIR=$(realpath -m -- "${TIME_TRACKER_HOME:-$DATA_HOME/TimeTracker}")
+paths_overlap() {
+    [ "$1" = "$2" ] && return 0
+    case $1 in "$2"/*) return 0 ;; esac
+    case $2 in "$1"/*) return 0 ;; esac
+    return 1
+}
+if [ "$ACTION" != "verify" ] && paths_overlap "$PREFIX" "$RUNTIME_DIR"; then
+    die "application prefix and runtime directory must be disjoint (prefix=$PREFIX runtime=$RUNTIME_DIR)"
+fi
 
 if [ "$(uname -s)" != "Linux" ] && [ "$ACTION" != "verify" ]; then
     die "this installer supports Linux only"
@@ -107,7 +123,7 @@ if [ "$ACTION" = "uninstall" ]; then
     exec "$PREFIX/uninstall.sh"
 fi
 
-for COMMAND in awk base64 sha256sum tar tail; do
+for COMMAND in awk base64 sha256sum tar tail realpath; do
     command -v "$COMMAND" >/dev/null 2>&1 || die "required command not found: $COMMAND"
 done
 
@@ -159,9 +175,6 @@ find_python() {
 PYTHON_BIN=$(find_python) || die "Python 3.12 or 3.13 is required (install it together with venv and pip)"
 log "using $PYTHON_BIN"
 
-BIN_DIR="$HOME/.local/bin"
-DATA_HOME=${XDG_DATA_HOME:-"$HOME/.local/share"}
-CONFIG_HOME=${XDG_CONFIG_HOME:-"$HOME/.config"}
 APPLICATIONS_DIR="$DATA_HOME/applications"
 DESKTOP_FILE="$APPLICATIONS_DIR/time-tracker.desktop"
 AUTOSTART_FILE="$CONFIG_HOME/autostart/time-tracker.desktop"
@@ -291,7 +304,7 @@ log "installed Time Tracker $APP_VERSION"
 printf '  UI:        %s\n' "$BIN_DIR/time-tracker-ui"
 printf '  API:       %s\n' "$BIN_DIR/time-tracker-api"
 printf '  Uninstall: %s\n' "$BIN_DIR/time-tracker-uninstall"
-printf '  Runtime:   %s\n' "$DATA_HOME/TimeTracker (preserved on update and uninstall)"
+printf '  Runtime:   %s\n' "$RUNTIME_DIR (preserved on update and uninstall)"
 printf 'Add %s to PATH if these commands are not found.\n' "$BIN_DIR"
 
 __TIME_TRACKER_PAYLOAD_BELOW__
