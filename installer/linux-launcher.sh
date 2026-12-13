@@ -29,6 +29,8 @@ fi
 TIME_TRACKER_HOME=$(realpath -m -- "$TIME_TRACKER_HOME")
 export TIME_TRACKER_HOME
 paths_overlap() {
+    case $1 in /|//) return 0 ;; esac
+    case $2 in /|//) return 0 ;; esac
     [ "$1" = "$2" ] && return 0
     case $1 in "$2"/*) return 0 ;; esac
     case $2 in "$1"/*) return 0 ;; esac

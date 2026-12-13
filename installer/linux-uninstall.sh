@@ -56,6 +56,8 @@ DESKTOP_FILE="$DATA_HOME/applications/time-tracker.desktop"
 AUTOSTART_FILE="$CONFIG_HOME/autostart/time-tracker.desktop"
 RUNTIME_DIR=$(realpath -m -- "${TIME_TRACKER_HOME:-$DATA_HOME/TimeTracker}")
 paths_overlap() {
+    case $1 in /|//) return 0 ;; esac
+    case $2 in /|//) return 0 ;; esac
     [ "$1" = "$2" ] && return 0
     case $1 in "$2"/*) return 0 ;; esac
     case $2 in "$1"/*) return 0 ;; esac

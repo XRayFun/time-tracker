@@ -188,6 +188,9 @@ def _fake_installation(prefix: Path, runtime: Path) -> Path:
         (".local/share", ".local/share/TimeTracker"),
         (".local/share/TimeTracker/application", ".local/share/TimeTracker"),
         ("custom-runtime", "custom-runtime/data"),
+        (".local/lib/time-tracker", "/"),
+        (".local/lib/time-tracker", "//"),
+        (".local/lib/time-tracker", "/nonexistent/.."),
     ],
 )
 def test_uninstall_rejects_overlapping_paths_before_any_deletion(
@@ -197,9 +200,11 @@ def test_uninstall_rejects_overlapping_paths_before_any_deletion(
     home.mkdir()
     env, posix_home = _shell_environment(home)
     prefix = home / prefix_name
-    runtime = home / runtime_name
+    is_absolute_runtime = runtime_name.startswith("/")
+    # Даже при ошибке скрипта нечего удалять за пределами временного prefix.
+    runtime = prefix if is_absolute_runtime else home / runtime_name
     script = _fake_installation(prefix, runtime)
-    env["TIME_TRACKER_HOME"] = f"{posix_home}/{runtime_name}"
+    env["TIME_TRACKER_HOME"] = runtime_name if is_absolute_runtime else f"{posix_home}/{runtime_name}"
     result = subprocess.run(
         [_shell(), script.name, "--yes"], cwd=script.parent, env=env, capture_output=True, text=True
     )
@@ -245,13 +250,16 @@ def _fake_ui_launcher(home: Path) -> tuple[Path, Path]:
     return script, app
 
 
-def test_launcher_rejects_runtime_inside_application_before_execution(tmp_path: Path) -> None:
+@pytest.mark.parametrize("runtime_kind", ["inside-app", "/"])
+def test_launcher_rejects_runtime_inside_application_before_execution(
+    tmp_path: Path, runtime_kind: str
+) -> None:
     home = tmp_path / "home"
     home.mkdir()
     env, posix_home = _shell_environment(home)
     script, app = _fake_ui_launcher(home)
     relative_app = app.relative_to(home).as_posix()
-    env["TIME_TRACKER_HOME"] = f"{posix_home}/{relative_app}/runtime"
+    env["TIME_TRACKER_HOME"] = "/" if runtime_kind == "/" else f"{posix_home}/{relative_app}/runtime"
     result = subprocess.run(
         [_shell(), str(script.relative_to(home))], cwd=home, env=env, capture_output=True, text=True
     )
@@ -271,3 +279,27 @@ def test_launcher_canonicalizes_safe_runtime_before_execution(tmp_path: Path) ->
     )
     assert result.returncode == 0, result.stderr
     assert (home / "python-called.txt").read_text(encoding="utf-8") == f"{posix_home}/.local/safe-runtime"
+
+
+def test_installer_rejects_root_runtime_before_uninstall_dispatch(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    env, posix_home = _shell_environment(home)
+    env["TIME_TRACKER_HOME"] = "/"
+    result = subprocess.run(
+        [
+            _shell(),
+            "installer/linux-installer.sh",
+            "--uninstall",
+            "--prefix",
+            f"{posix_home}/application-prefix",
+            "--yes",
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "must be disjoint" in result.stderr
+    assert not (home / "application-prefix").exists()
