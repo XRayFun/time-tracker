@@ -17,6 +17,8 @@ def icon_path() -> Path:
         candidates.append(Path(bundle) / "assets" / "time-tracker.ico")
     # В source-режиме ассеты принадлежат коду, а не настраиваемому runtime root.
     candidates.append(Path(__file__).resolve().parents[3] / "assets" / "time-tracker.ico")
+    # При обычной установке wheel ресурсы находятся внутри самого пакета.
+    candidates.append(Path(__file__).resolve().parent.parent / "assets" / "time-tracker.ico")
     candidates.append(project_root() / "assets" / "time-tracker.ico")
     for candidate in candidates:
         if candidate.is_file():

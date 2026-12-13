@@ -1,11 +1,22 @@
 # Builds standalone backend.exe and ui.exe with PyInstaller.
 # tzdata is bundled as a hidden import; runtime data stays outside the exe
 # (project root / TIME_TRACKER_HOME: data\, reports\).
+[CmdletBinding()]
+param(
+    [string]$DistDirectory = "",
+    [string]$WorkDirectory = ""
+)
+
 $ErrorActionPreference = "Stop"
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $VenvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
-$DistDir = Join-Path $ProjectRoot "dist"
+$DistDir = if ($DistDirectory) {
+    if ([IO.Path]::IsPathRooted($DistDirectory)) { $DistDirectory } else { Join-Path $ProjectRoot $DistDirectory }
+} else { Join-Path $ProjectRoot "dist" }
+$BuildWorkDir = if ($WorkDirectory) {
+    if ([IO.Path]::IsPathRooted($WorkDirectory)) { $WorkDirectory } else { Join-Path $ProjectRoot $WorkDirectory }
+} else { Join-Path $ProjectRoot "build" }
 $IconFile = Join-Path $ProjectRoot "assets\time-tracker.ico"
 
 if (-not (Test-Path $VenvPython)) {
@@ -14,6 +25,8 @@ if (-not (Test-Path $VenvPython)) {
 if (-not (Test-Path $IconFile)) {
     throw "Icon not found. Run .venv\Scripts\python.exe scripts\generate_icons.py first."
 }
+New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
+New-Item -ItemType Directory -Path $BuildWorkDir -Force | Out-Null
 
 # Ensure build tooling, icon conversion support and tzdata are present in the venv.
 & $VenvPython -m pip install --quiet "pyinstaller>=6.10,<7" "tzdata>=2025.2" "Pillow>=11,<13"
@@ -24,6 +37,8 @@ try {
     & $VenvPython -m PyInstaller `
         --noconfirm `
         --clean `
+        --distpath $DistDir `
+        --workpath $BuildWorkDir `
         --name backend `
         --paths src `
         --hidden-import tzdata `
@@ -34,6 +49,8 @@ try {
     & $VenvPython -m PyInstaller `
         --noconfirm `
         --clean `
+        --distpath $DistDir `
+        --workpath $BuildWorkDir `
         --windowed `
         --name ui `
         --icon $IconFile `

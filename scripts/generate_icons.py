@@ -19,6 +19,7 @@ from PySide6.QtSvg import QSvgRenderer
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets"
+PACKAGE_ASSETS = ROOT / "src" / "time_tracker" / "assets"
 SVG = ASSETS / "time-tracker.svg"
 PNG = ASSETS / "time-tracker.png"
 ICO = ASSETS / "time-tracker.ico"
@@ -45,8 +46,11 @@ def main() -> int:
     with Image.open(ICO) as icon:
         assert icon.format == "ICO"
         assert set(ICON_SIZES).issubset(icon.ico.sizes())
+    PACKAGE_ASSETS.mkdir(parents=True, exist_ok=True)
+    for asset in (PNG, ICO):
+        (PACKAGE_ASSETS / asset.name).write_bytes(asset.read_bytes())
     assert application is not None
-    print(f"Generated {PNG.name} (1024px) and {ICO.name} ({len(ICON_SIZES)} sizes)")
+    print(f"Generated {PNG.name} (1024px) and {ICO.name} ({len(ICON_SIZES)} sizes); synced package assets")
     return 0
 
 

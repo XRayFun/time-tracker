@@ -42,6 +42,9 @@ time-tracker-ui = "time_tracker.ui.__main__:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+time_tracker = ["assets/*.ico", "assets/*.png"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
