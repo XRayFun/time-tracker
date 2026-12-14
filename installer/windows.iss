@@ -2,7 +2,7 @@
 ; Build with scripts\build-installers.ps1 (PyInstaller output is embedded).
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.1.1"
 #endif
 #ifndef PayloadDir
   #define PayloadDir "..\dist"

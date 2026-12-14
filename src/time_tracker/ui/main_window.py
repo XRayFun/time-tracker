@@ -104,9 +104,19 @@ class AsyncExecutor(QObject):
         on_done: Callable[[Any], None],
         on_error: Callable[[Exception], None],
     ) -> None:
-        signals = _WorkerSignals()
-        signals.done.connect(on_done)
-        signals.failed.connect(on_error)
+        # QRunnable живёт до завершения worker'а, а callback доставляется позже.
+        # Владение parent'ом в GUI-потоке исключает удаление sender'а до доставки.
+        signals = _WorkerSignals(self)
+
+        def deliver(callback: Callable[[Any], None], value: Any) -> None:
+            try:
+                callback(value)
+            finally:
+                # Очистка после обработки, уже в owning GUI-потоке, без накопления.
+                signals.deleteLater()
+
+        signals.done.connect(lambda result: deliver(on_done, result))
+        signals.failed.connect(lambda error: deliver(on_error, error))
         self.pool.start(_Worker(fn, signals))
 
 

@@ -563,3 +563,58 @@ def test_report_dialog_shows_markdown_and_path(window, monkeypatch):
     win._show_report(client.report_result)
     assert "reports/work-time-2026-12.md" in captured["path"]
     assert captured["markdown"].startswith("# Отчёт")
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["done", "failed"])
+def test_async_executor_keeps_signals_alive_until_gui_delivery(qapp, monkeypatch, fail):
+    """QRunnable может завершиться раньше доставки результата в GUI-поток."""
+    import gc
+
+    from PySide6.QtCore import QEventLoop, QThreadPool, QTimer
+
+    from time_tracker.ui import main_window as mw
+    from time_tracker.ui.main_window import AsyncExecutor
+
+    class ForcedWorkerGc(mw._Worker):
+        def run(self) -> None:
+            super().run()
+            self.signals = None
+            gc.collect()
+
+    monkeypatch.setattr(mw, "_Worker", ForcedWorkerGc)
+    pool = QThreadPool()
+    pool.setMaxThreadCount(1)
+    executor = AsyncExecutor(pool=pool)
+    results: list[object] = []
+    errors: list[Exception] = []
+    loop = QEventLoop()
+    timeout = QTimer()
+    timeout.setSingleShot(True)
+    timeout.setInterval(2000)
+    timeout.timeout.connect(loop.quit)
+
+    def on_done(result: object) -> None:
+        results.append(result)
+        loop.quit()
+
+    def on_error(error: Exception) -> None:
+        errors.append(error)
+        loop.quit()
+
+    def operation() -> object:
+        if fail:
+            raise ValueError("test error")
+        return 42
+
+    executor.submit(operation, on_done, on_error)
+    timeout.start()
+    loop.exec()
+    timeout.stop()
+    pool.waitForDone(2000)
+    qapp.processEvents()
+
+    assert results == ([] if fail else [42])
+    assert len(errors) == int(fail)
+    if fail:
+        assert str(errors[0]) == "test error"
+    assert not [child for child in executor.children() if isinstance(child, mw._WorkerSignals)]
